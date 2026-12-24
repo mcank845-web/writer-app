@@ -87,14 +87,16 @@
   .ed-layer{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;margin:0;border:0;
     padding:18px max(16px,env(safe-area-inset-right)) var(--ed-pad-b,max(140px,38vh)) max(16px,env(safe-area-inset-left));
     font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em;word-spacing:normal;
+    font-variant-ligatures:none;font-kerning:none;font-feature-settings:"liga" 0,"calt" 0;-webkit-text-size-adjust:100%;font-synthesis:none;line-break:normal;
     text-indent:0;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:8}
   .ed-mirror{z-index:1;height:auto;min-height:100%;overflow:visible;pointer-events:none;user-select:none;-webkit-user-select:none;
     color:var(--fg);will-change:transform}
   .ed-mirror .ed-p{margin:0;padding:0}
   .ed-mirror .ed-sp{overflow:hidden;pointer-events:none}
   .ed-mirror .hl{color:#D93025;text-decoration:underline wavy #D93025 1px;text-underline-offset:3px}
-  /* v1.4.0 P2-2：筛字只标「那个词」——加一层浅底，让人一眼看出是词不是段（永远不会有整段底色） */
+  /* v1.4.0 P2-2 / v2.0.16 B9：筛字只标「那个词/字」；IME 组字态下划线（非红字） */
   .ed-mirror .hl-word{background:rgba(217,48,37,.10);border-radius:2px}
+  .ed-mirror .ed-comp{color:var(--fg);text-decoration:underline solid var(--sub) 1px;text-underline-offset:3px}
   .ed-mirror.plain-hl .hl{text-decoration:none}
   /* v1.4.0 P0-2：行内插图。镜像层里图片撑满正文宽度，盒子高度=占位行总高度（严格对齐，不推光标） */
   .ed-mirror .ed-img{position:relative;overflow:visible}
@@ -652,7 +654,7 @@
   // 所以红字进不了字数统计、导出、备份、撤销栈。
   const MIRROR_VIRTUAL_CHARS=100000;   // v1.3.14 提高到 10 万字（6 万字级长章走全量渲染，消除测量盒误差）
   // 可视区前后各多渲染的段数：原 MIRROR_WINDOW_PAD=20，v1.3.7 起读开发者配置 windowSegments（默认 20）
-  const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null,retryCount:0};
+  const mirrorState={mode:'full',composing:false,compData:'',rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null,retryCount:0};
   var _fullMetrics=null;   // P0-2：点击定位图片用的行高缓存（mirrorReset 时清）
 
   function mirrorSplitLines(text){
@@ -668,7 +670,18 @@
   }
 
   function mirrorRanges(){
-    if(mirrorState.composing) return [];
+    if(mirrorState.composing){
+      try{
+        const cd=String(mirrorState.compData||'');
+        if(cd && ed){
+          const text=ed.value||'';
+          const end=typeof ed.selectionEnd==='number'?ed.selectionEnd:text.length;
+          const st=Math.max(0, end-cd.length);
+          if(end>st && text.slice(st,end)===cd) return [{start:st,end:end,w:false,comp:true}];
+        }
+      }catch(e){}
+      return [];
+    }
     const raw=[];
     // v1.4.0 P2-2：筛字只标「当前选中那一条的这个词」，绝不整句/整段高亮（R6）
     try{
@@ -704,7 +717,7 @@
       if(b<=pos) continue;
       const from=Math.max(r.start,line.start,pos);
       if(from>pos) html+=esc(text.slice(pos,from));
-      html+='<span class="'+(r.w?'hl hl-word':'hl')+'">'+esc(text.slice(from,b))+'</span>';
+      html+='<span class="'+(r.comp?'ed-comp':(r.w?'hl hl-word':'hl'))+'">'+esc(text.slice(from,b))+'</span>';
       pos=b;
     }
     if(pos<line.end) html+=esc(text.slice(pos,line.end));
@@ -796,11 +809,27 @@
   }
 
   function mirrorMeasureBox(){
-    if(mirrorState.measBox && mirrorState.measBox.parentNode) return mirrorState.measBox;
-    const box=document.createElement('div');
-    box.className='ed-layer ed-measure';
-    document.body.appendChild(box);
-    mirrorState.measBox=box;
+    let box=(mirrorState.measBox && mirrorState.measBox.parentNode) ? mirrorState.measBox : null;
+    if(!box){
+      box=document.createElement('div');
+      box.className='ed-layer ed-measure';
+      document.body.appendChild(box);
+      mirrorState.measBox=box;
+    }
+    try{
+      if(ed && typeof getComputedStyle==='function'){
+        const cs=getComputedStyle(ed);
+        box.style.fontFamily=cs.fontFamily;
+        box.style.fontSize=cs.fontSize;
+        box.style.lineHeight=cs.lineHeight;
+        box.style.letterSpacing=cs.letterSpacing;
+        box.style.paddingLeft=cs.paddingLeft;
+        box.style.paddingRight=cs.paddingRight;
+        box.style.paddingTop=cs.paddingTop;
+        box.style.paddingBottom=cs.paddingBottom;
+        box.style.boxSizing='border-box';
+      }
+    }catch(e){}
     return box;
   }
 
@@ -2075,12 +2104,14 @@
         const stAfter=Math.max(0, Math.min(maxSt, caretTop-lineH));
         if(stAfter!==stBefore){
           ed.scrollTop=stAfter;
+          mirrorSyncScroll();
           logCaretProbe('up', segIdx, segs.length, caretTop, stBefore, stAfter);
         }
       }else if(caretBottom>botLimit){
         const stAfter=Math.max(0, Math.min(maxSt, caretBottom+lineH+padExtra-ed.clientHeight));
         if(stAfter!==stBefore){
           ed.scrollTop=stAfter;
+          mirrorSyncScroll();
           logCaretProbe('down', segIdx, segs.length, caretTop, stBefore, stAfter);
         }
       }
@@ -4898,7 +4929,8 @@
           '<option value="wave">红字 + 波浪线</option><option value="plain">只红字</option>'+
         '</select></div>'+
         '<div class="set-row"><label>筛字标注</label><select id="pSiftScope">'+
-          '<option value="auto">自动（AI 判断词级或句级）</option>'+
+          '<option value="auto">自动（优先定位问题字词）</option>'+
+          '<option value="char">字符级（精确到出错字/词）</option>'+
           '<option value="word">词级（只标出错词）</option>'+
           '<option value="sentence">句级（标整句）</option>'+
         '</select></div>'+
@@ -4927,7 +4959,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.15（20015）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.16（20016）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5321,7 +5353,7 @@
     if(siftSel){
       siftSel.value=siftScope();
       siftSel.addEventListener('change',function(){
-        const val=(this.value==='word'||this.value==='sentence')?this.value:'auto';
+        const val=(this.value==='char'||this.value==='word'||this.value==='sentence')?this.value:'auto';
         S.cfg.siftScope=val;
         aiState.hlText=null; aiState.hlIdx=-1; aiState.hlRange=null;
         mirrorSchedule();
@@ -5888,9 +5920,75 @@
     return { start:Math.min(sent.start, cur.length), end:Math.min(sent.end, cur.length) };
   }
 
-  // v1.4.0 P2-2：把「整句范围」收窄成「出问题的那个词」
-  // 模型的 quote 就是原文片段（原生侧截到 16 字），在句子里找到它就当词用；
-  // 找不到就返回 null（宁可不高亮，也绝不整句/整段框 —— R6）。
+  // v2.0.16 B9：字符级精确定位——从 quote 与 suggest/reason 的差异中收窄到真正出错的 1~4 个字/词
+  function siftCharNarrow(cur, start, end, issue){
+    try{
+      if(!(end>start)) return { start:start, end:end, w:true };
+      const frag=cur.slice(start, end);
+      if(frag.length<=2) return { start:start, end:end, w:true };
+      // 1) 显式字段（若存在）
+      const exp=String((issue&&(issue.target||issue.err||issue.wrong))||'').trim();
+      if(exp && exp.length<frag.length){
+        const k=frag.indexOf(exp);
+        if(k>=0) return { start:start+k, end:start+k+exp.length, w:true };
+      }
+      // 2) 从 suggest / reason 提取「xxx」或 “xxx” 中原文存在的片段
+      const sugRaw=String((issue&&issue.suggest)||'').trim();
+      const rsnRaw=String((issue&&issue.reason)||'').trim();
+      const refTexts=[rsnRaw, sugRaw];
+      for(let r=0;r<refTexts.length;r++){
+        const rt=refTexts[r];
+        if(!rt) continue;
+        const ms=rt.match(/[「『“"']([^」』”"']{1,6})[」』”"']/g);
+        if(ms){
+          for(let j=0;j<ms.length;j++){
+            const tok=ms[j].slice(1,-1);
+            if(tok && tok.length<frag.length){
+              const k=frag.indexOf(tok);
+              if(k>=0) return { start:start+k, end:start+k+tok.length, w:true };
+            }
+          }
+        }
+      }
+      // 3) quote 与纯净 suggest 做前后缀公共子串收缩，只留差异字
+      let sug=sugRaw.replace(/^(?:建议|应|可)?(?:修改为|改为|替换为|改成|删除)[：:\s「『“"']*/,'').replace(/[」』”"']+$/,'').trim();
+      if(sug && sug!==frag && !/[；。\n]/.test(sug) && sug.length<=frag.length+12){
+        let p=0, maxP=Math.min(frag.length, sug.length);
+        while(p<maxP && frag.charAt(p)===sug.charAt(p)) p++;
+        let s=0, maxS=Math.min(frag.length-p, sug.length-p);
+        while(s<maxS && frag.charAt(frag.length-1-s)===sug.charAt(sug.length-1-s)) s++;
+        if(p>0 || s>0){
+          const dStart=start+p;
+          const dEnd=end-s;
+          if(dEnd>dStart && (dEnd-dStart)<frag.length){
+            return { start:dStart, end:dEnd, w:true };
+          }
+          // 纯漏字位置：贴近漏字处标出 1~2 个相邻字
+          const ins=Math.max(start, Math.min(end-1, start+Math.max(0,p-1)));
+          return { start:ins, end:Math.min(end, ins+2), w:true };
+        }
+      }
+      // 4) 重复字/连续重复标点启发式
+      const kind=String((issue&&issue.kind)||'');
+      if(kind==='重复'){
+        const rm=frag.match(/([\u4e00-\u9fa5]{1,3})\1/);
+        if(rm && typeof rm.index==='number'){
+          return { start:start+rm.index, end:start+rm.index+rm[0].length, w:true };
+        }
+      }
+      if(kind==='标点'){
+        const pm=frag.match(/[，。、；：！？!?…,.]{1,3}/);
+        if(pm && typeof pm.index==='number'){
+          return { start:start+pm.index, end:start+pm.index+pm[0].length, w:true };
+        }
+      }
+      return { start:start, end:end, w:true };
+    }catch(e){
+      return { start:start, end:end, w:true };
+    }
+  }
+
+  // v1.4.0 P2-2 + v2.0.16 B9：把「整句范围」收窄成「出问题的那个词/字」
   function locateWordOffset(issue){
     try{
       const sp=locateSentenceOffset(issue);
@@ -5914,18 +6012,22 @@
           const start=sp.start+at;
           const end=Math.min(sp.end, start+t.length);
           if(end>start){
-            // v1.4.15 G3：不再用 6 字上限机械截断，按原文 quote 精确高亮
-            return { start:start, end:end, w:true };
+            return siftCharNarrow(cur, start, end, issue);
           }
         }
+      }
+      // 兜底：当 quote 是空或稍微被模型改写时，直接用句+suggest/reason 尝试字符级收窄
+      if(sp.end>sp.start && (issue && (issue.suggest || issue.reason || issue.target))){
+        const n=siftCharNarrow(cur, sp.start, sp.end, issue);
+        if(n && n.end>n.start && (n.end-n.start)<Math.max(1, sp.end-sp.start)) return n;
       }
     }catch(e){}
     return null;
   }
 
-  // v1.4.15 G3：按「筛字标注（自动/词级/句级）」与 AI 返回的 scope 取高亮范围。
-  // 词级 = 高亮 quote 原文片段（w:true，浅红底 + 波浪线）；句级 = 标整句（w:false，只有波浪线）；
-  // 自动模式下依据 issue.scope（"word" / "sentence"）决定，老结果无 scope 时按占比兜底不拆碎整句。
+  function locateCharOffset(issue){ return locateWordOffset(issue); }
+
+  // v1.4.15 G3 + v2.0.16 B9：按「筛字标注（自动/字符级/词级/句级）」与 AI 返回的 scope 取高亮范围
   function aiHlRangeOf(issue){
     if(!issue) return null;
     const mode=siftScope();
@@ -5933,17 +6035,23 @@
       const sp=locateSentenceOffset(issue);
       return sp ? { start:sp.start, end:sp.end, w:false } : null;
     }
+    if(mode==='char' || mode==='word'){
+      return locateWordOffset(issue);
+    }
     if(mode==='auto'){
+      const sp=locateSentenceOffset(issue);
+      const w=locateWordOffset(issue);
       const sc=String(issue.scope||'').toLowerCase();
+      // 若已收窄到明确的问题字词（长度小于整句 70%），优先只标问题字词
+      if(w && sp && (w.end-w.start) < Math.max(2, Math.floor((sp.end-sp.start)*0.7))){
+        return w;
+      }
       if(sc==='sentence'){
-        const sp=locateSentenceOffset(issue);
         return sp ? { start:sp.start, end:sp.end, w:false } : null;
       }
       if(sc==='word'){
-        return locateWordOffset(issue);
+        return w;
       }
-      const sp=locateSentenceOffset(issue);
-      const w=locateWordOffset(issue);
       if(!w) return null;
       if(sp && (w.end-w.start)>=Math.max(1, (sp.end-sp.start)-1)){
         return { start:sp.start, end:sp.end, w:false };
@@ -6062,7 +6170,7 @@
     } else if(!aiState.issues.length){
       statusHtml = '<div class="ai-status">未发现明显病句（正文未作任何修改）。</div>';
     } else {
-      statusHtml = '<div class="ai-status">点一条 → 正文跳到那个词（只标词、不选整段），列表不动；AI 不会修改正文，请自行斟酌修改。</div>';
+      statusHtml = '<div class="ai-status">点一条 → 正文跳到那个词/字（只标问题字词，不选整段），列表不动；AI 不会修改正文，请自行斟酌修改。</div>';
     }
 
     const listHtml = aiState.issues.map(function(it, i){
@@ -7360,7 +7468,9 @@
     setTimeout(syncAppViewportHeight, 120);
   });
   ed.addEventListener('scroll',function(){
-    if(mirrorState.scrollRaf) return;
+    // B9 滚动同步：立即在当前事件帧对齐 transform，避免 rAF 延迟产生双影错位
+    mirrorSyncScroll();
+    if(mirrorState.mode!=='virtual' || mirrorState.scrollRaf) return;
     const run=function(){
       mirrorState.scrollRaf=0;
       mirrorSyncScroll();
@@ -7369,13 +7479,25 @@
     if(typeof requestAnimationFrame==='function'){ mirrorState.scrollRaf=requestAnimationFrame(run); }
     else { mirrorState.scrollRaf=setTimeout(run,16); }
   });
-  ed.addEventListener('compositionstart',function(){
+  ed.addEventListener('compositionstart',function(e){
     mirrorState.composing=true;
-    mirrorSchedule();
+    mirrorState.compData=(e&&typeof e.data==='string')?e.data:'';
+    mirrorRenderNow();
+    mirrorSyncScroll();
+  });
+  ed.addEventListener('compositionupdate',function(e){
+    mirrorState.composing=true;
+    mirrorState.compData=(e&&typeof e.data==='string')?e.data:'';
+    mirrorRenderNow();
+    mirrorSyncScroll();
   });
   ed.addEventListener('compositionend',function(){
     mirrorState.composing=false;
-    mirrorSchedule();
+    mirrorState.compData='';
+    mirrorRenderNow();
+    mirrorSyncScroll();
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
+    else ensureCaretVisible();
   });
   function logViewportProbe(tag){
     try{
@@ -7495,13 +7617,13 @@
   // v1.4.15 G3：查病句 system 按「自动 / 词级 / 句级」拼装，由 AI 输出 scope 字段区分词级与整句问题，不做 6 字机械截断。
   function siftScope(){
     const v=S.cfg && S.cfg.siftScope;
-    if(v==='word'||v==='sentence') return v;
+    if(v==='char'||v==='word'||v==='sentence') return v;
     return 'auto';
   }
   function buildCheckSystem(scope){
-    const s=(scope==='word'||scope==='sentence')?scope:'auto';
+    const s=(scope==='char'||scope==='word'||scope==='sentence')?scope:'auto';
     const noGuess=' 只根据下面给出的句子本身判断，不要推测或引用未给出的上下文（例如人物名在别处的写法、前后文风格）；拿不准的不要报。';
-    if(s==='word'){
+    if(s==='char'||s==='word'){
       return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
         +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"word","quote":"原文里出问题的那个词或短语","reason":"一句话原因","suggest":"建议改法"}]}\n'
         +'规则：只报真正的问题，宁少勿多；scope 固定填 "word"；quote 必须是原文中准确出现的问题片段（不要拆碎有完整含义的词组）；不要解释、不要 markdown。'+noGuess;
@@ -9780,7 +9902,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.15', versionCode:20015 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.16', versionCode:20016 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
