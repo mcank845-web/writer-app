@@ -174,7 +174,8 @@
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
     font-size:12px;padding:4px 0}
   .tabbtn:active{background:rgba(0,0,0,.05)}
-  .tabbtn .ti{font-size:18px;line-height:1.1}
+  .tabbtn .ti{display:flex;align-items:center;justify-content:center;height:22px}
+  .tabbtn .ti svg{display:block;width:22px;height:22px}
   .tabbtn.on{color:var(--acc);font-weight:600}
   .set-body{padding:12px var(--pad-r) 28px var(--pad-l);max-width:600px;width:100%;margin:0 auto}
   .set-sec{margin-bottom:18px}
@@ -227,11 +228,26 @@
   .side-item .sd{font-size:11.5px;color:var(--sub);white-space:nowrap}
   .side-item .sm{border:none;padding:4px 8px;color:var(--sub)}
 
-  /* ---------- 记忆（设定 / 伏笔） ---------- */
-  .mem-card{background:var(--bar);border:1px solid var(--bd);border-radius:14px;padding:16px 16px 15px;margin:0 0 12px}
-  .mem-card:active{background:rgba(0,0,0,.03)}
-  .mem-card-t{font-size:16px;font-weight:600;color:var(--fg)}
-  .mem-card-s{margin-top:7px;font-size:12.5px;color:var(--sub);line-height:1.6}
+  /* ---------- 记忆（设定 / 伏笔 两个 Tab） ---------- */
+  .memtabs{display:flex;flex:none;width:100%;background:var(--bar);border-bottom:1px solid var(--bd);
+    padding-top:env(safe-area-inset-top)}
+  .memtab{flex:1;border:none;border-radius:0;background:transparent;color:var(--sub);font-size:14.5px;
+    padding:14px 0 12px;position:relative;line-height:1.2}
+  .memtab.on{color:var(--fg);font-weight:600}
+  .memtab.on::after{content:'';position:absolute;left:50%;transform:translateX(-50%);bottom:0;
+    width:46px;height:2.5px;border-radius:2px;background:var(--acc)}
+  .mempane{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+  .memtools{flex:none;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--bd);
+    padding-right:max(12px,env(safe-area-inset-right))}
+  .memtools .catbar{flex:1;min-width:0;border-bottom:none;padding-right:0}
+  .sortbtn{flex:none;border:1px solid var(--bd);background:transparent;color:var(--sub);border-radius:999px;
+    padding:6px 11px;font-size:12px;white-space:nowrap;margin:6px 0}
+  .mempane .fab{right:18px;bottom:20px}
+  .thdbook{flex:none;padding:12px 16px 10px;font-size:12.5px;color:var(--sub);border-bottom:1px solid var(--bd);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .thdfoot{flex:none;padding:10px 16px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--bd);display:flex;gap:10px}
+  .thdfoot button{flex:1;padding:10px 0;border-radius:10px;border:1px solid var(--acc);background:transparent;color:var(--acc);font-size:14px}
+  .thdfoot button:disabled{opacity:.45}
   .catbar{display:flex;gap:8px;overflow-x:auto;padding:9px max(16px,env(safe-area-inset-right)) 9px max(16px,env(safe-area-inset-left));
     border-bottom:1px solid var(--bd);scrollbar-width:none;flex:none}
   .catbar::-webkit-scrollbar{display:none}
@@ -240,6 +256,7 @@
   .catchip.on{background:rgba(166,124,82,.14);border-color:var(--acc);color:var(--acc);font-weight:600}
   .catchip .cn2{opacity:.62;margin-left:5px;font-size:11.5px}
   .catchip.add{border-style:dashed;color:var(--sub);padding:7px 14px}
+  .memtools #btnCatAdd{flex:none;margin:6px 0}
   .catgroup{margin:15px 0 4px;font-size:11.5px;color:var(--sub);letter-spacing:.05em}
   .item-row{display:flex;align-items:center;gap:10px;padding:12px 2px;border-bottom:1px solid var(--bd)}
   .item-row:active{background:rgba(0,0,0,.03)}
@@ -283,6 +300,33 @@
   .thd-foot button{flex:1;padding:10px 0;border-radius:10px;border:1px solid var(--acc);background:transparent;color:var(--acc);font-size:14px}
   .thd-foot button:disabled{opacity:.45}
   .thd-empty{color:var(--sub);font-size:12.5px;padding:16px 0;line-height:1.8}
+
+  /* ---------- 开发者：数值行对齐（v1.3.8） ---------- */
+  .dev-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px;border-bottom:1px solid var(--bd)}
+  .dev-top .tip{flex:1;min-width:9em;color:var(--sub);font-size:12.5px;line-height:1.5}
+  .dev-row{display:grid;grid-template-columns:1fr 96px 84px 92px;align-items:center;gap:6px;
+    padding:9px 0;border-bottom:1px solid var(--bd);font-size:13px}
+  .dev-row>label{min-width:0;color:var(--fg);font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
+  .dev-row input[type=number]{width:96px;min-width:0;text-align:right;font-family:inherit;font-size:13.5px;
+    padding:6px 8px;border-radius:8px;border:1px solid var(--bd);background:transparent;color:var(--fg);
+    -webkit-appearance:none;appearance:none}
+  .dev-row .rng{color:var(--sub);font-size:11px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+  .dev-row .rst{width:92px;font-size:12px;padding:5px 0;border-radius:8px;border:1px solid var(--bd);
+    background:transparent;color:var(--sub);white-space:nowrap;overflow:visible}
+  .dev-p{padding:10px 12px;border-bottom:1px solid var(--bd)}
+  .dev-phead{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+  .dev-phead .nm{flex:1;min-width:0;color:var(--sub);font-size:13px;line-height:1.4}
+  .dev-phead button{font-size:12px;padding:5px 10px;border-radius:8px}
+  .dev-phead button.rst{color:var(--sub);border-color:var(--bd);white-space:nowrap}
+  .dev-p textarea{width:100%;min-height:86px;font-size:13px;line-height:1.55;border:1px solid var(--bd);
+    border-radius:10px;padding:8px;background:var(--card,var(--bar));color:var(--fg);font-family:inherit;resize:vertical}
+  .dev-io{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px}
+  .dev-io .tip{flex:1;min-width:8em;color:var(--sub);font-size:12.5px}
+  @media (max-width:360px){
+    .dev-row{grid-template-columns:96px 1fr 92px;row-gap:6px}
+    .dev-row>label{grid-column:1 / -1}
+    .dev-row .rng{text-align:left}
+  }
 </style>
 </head>
 <body>
@@ -367,33 +411,24 @@
 
 
 <div id="v-mem" class="view">
-  <header>
-    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1">记忆</span>
-    <span id="memStat"></span>
-  </header>
-  <main>
-    <div class="list">
-      <div class="mem-card" id="memCatsCard">
-        <div class="mem-card-t">设定</div>
-        <div class="mem-card-s" id="memCatsSub">还没有，点进去加第一条</div>
-      </div>
-      <div class="mem-card" id="memThreadsCard">
-        <div class="mem-card-t">伏笔</div>
-        <div class="mem-card-s" id="memThreadsSub">先打开一本书</div>
-      </div>
+  <div class="memtabs" id="memTabs">
+    <button class="memtab on" id="memTabSet" data-mt="set">设定</button>
+    <button class="memtab" id="memTabThd" data-mt="thd">伏笔</button>
+  </div>
+  <div class="mempane" id="memPaneSet">
+    <div class="memtools">
+      <div class="catbar" id="catBar"></div>
+      <button id="btnCatAdd" class="catchip add" data-cat="__add">＋</button>
+      <button id="btnCatSort" class="sortbtn">按书籍</button>
     </div>
-  </main>
-</div>
-
-<div id="v-cat" class="view">
-  <header>
-    <button id="btnCatBack">‹ 记忆</button>
-    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1">设定</span>
-    <button id="btnCatSort">按书籍</button>
-  </header>
-  <div class="catbar" id="catBar"></div>
-  <main><div class="list" id="catList"></div></main>
-  <button class="fab" id="btnItemAdd" aria-label="新增条目">＋</button>
+    <main id="memSetMain"><div class="list" id="catList"></div></main>
+    <button class="fab" id="btnItemAdd" aria-label="新增条目">＋</button>
+  </div>
+  <div class="mempane" id="memPaneThd" style="display:none">
+    <div class="thdbook" id="memThdBook">先打开一本书</div>
+    <main id="memThdMain"><div class="list" id="memThdBody"></div></main>
+    <div class="thdfoot"><button id="btnMemThdAdd">+ 记一条</button></div>
+  </div>
 </div>
 
 <div id="v-item" class="view">
@@ -459,9 +494,9 @@
 </div>
 
 <nav id="tabBar" class="tabbar">
-  <button id="tabShelf" class="tabbtn on"><span class="ti">📚</span><span>书架</span></button>
-  <button id="tabChat" class="tabbtn"><span class="ti">💬</span><span>对话</span></button>
-  <button id="tabMem" class="tabbtn"><span class="ti">🧩</span><span>记忆</span></button>
+  <button id="tabShelf" class="tabbtn on"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v18H6.5A1.5 1.5 0 0 1 5 19.5z"/><path d="M5 17.5h14"/><path d="M9 3v6l2-1.4L13 9V3"/></svg></span><span>书架</span></button>
+  <button id="tabChat" class="tabbtn"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H9l-4.5 3v-4.2A7.5 7.5 0 0 1 12.5 4a7.5 7.5 0 0 1 8 7.5z"/><path d="M9 11.5h.01M13 11.5h.01M17 11.5h.01"/></svg></span><span>对话</span></button>
+  <button id="tabMem" class="tabbtn"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2-6.5 4.2v-16a1 1 0 0 1 1-1z"/></svg></span><span>记忆</span></button>
 </nav>
 
 <input type="file" id="fileImport" accept=".json" style="display:none">
@@ -479,8 +514,11 @@
   const chatTitleEl=$('#chatTitle'), chatInputEl=$('#chatInput'), btnChatThinkEl=$('#btnChatThink'), btnChatSendEl=$('#btnChatSend');
   const chatSideMaskEl=$('#chatSideMask'), chatSideListEl=$('#chatSideList');
   const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat'), tabMemBtn=$('#tabMem');
-  const vMem=$('#v-mem'), vCat=$('#v-cat'), vItem=$('#v-item');
-  const memCatsSubEl=$('#memCatsSub'), memThreadsSubEl=$('#memThreadsSub'), memStatEl=$('#memStat');
+  const vMem=$('#v-mem'), vItem=$('#v-item');
+  const memTabSetEl=$('#memTabSet'), memTabThdEl=$('#memTabThd');
+  const memPaneSetEl=$('#memPaneSet'), memPaneThdEl=$('#memPaneThd');
+  const memSetMainEl=$('#memSetMain'), memThdMainEl=$('#memThdMain');
+  const memThdBodyEl=$('#memThdBody'), memThdBookEl=$('#memThdBook'), btnMemThdAddEl=$('#btnMemThdAdd');
   const catBarEl=$('#catBar'), catListEl=$('#catList'), itemFormEl=$('#itemForm'), itemHeadCatEl=$('#itemHeadCat');
   const catNewMaskEl=$('#catNewMask'), newCatNameEl=$('#newCatName'), newCatDescEl=$('#newCatDesc'), newCatAiHintEl=$('#newCatAiHint');
   const thdMaskEl=$('#thdMask'), thdBodyEl=$('#thdBody'), thdTitleEl=$('#thdTitle'), btnThdAddEl=$('#btnThdAdd');
@@ -1437,7 +1475,7 @@
   // ---------------- 渲染 ----------------
   let shelfSubView = 'shelf';
   function show(view){
-    [vShelf,vBook,vEdit,vChat,vSet,vMem,vCat,vItem].forEach(function(v){ if(v) v.classList.remove('on'); });
+    [vShelf,vBook,vEdit,vChat,vSet,vMem,vItem].forEach(function(v){ if(v) v.classList.remove('on'); });
     if(view) view.classList.add('on');
     if(view===vShelf) shelfSubView='shelf';
     else if(view===vBook) shelfSubView='book';
@@ -1541,7 +1579,6 @@
   // ---------------- 导航 ----------------
   function currentView(){
     if(vItem && vItem.classList.contains('on')) return 'item';
-    if(vCat && vCat.classList.contains('on')) return 'cat';
     if(vMem && vMem.classList.contains('on')) return 'mem';
     if(vEdit && vEdit.classList.contains('on')) return 'edit';
     if(vSet && vSet.classList.contains('on')) return 'set';
@@ -1600,8 +1637,7 @@
     if(masks.length){ masks[masks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     const cur = currentView();
-    if(cur==='item'){ show(vCat); return true; }
-    if(cur==='cat'){ show(vMem); renderMemHome(); return true; }
+    if(cur==='item'){ show(vMem); memSetTab('set'); return true; }
     if(cur==='mem'){ show(vShelf); return true; }
     if(cur==='edit'){ goBookInternal(); return true; }
     if(cur==='set'){ show(vShelf); return true; }
@@ -3238,7 +3274,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.7（10307）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.8（10308）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4227,8 +4263,8 @@
   });
   if(tabMemBtn) tabMemBtn.addEventListener('click', function(){
     show(vMem);
-    renderMemHome();
-    if(!mem.loaded) memLoad().then(function(){ renderMemHome(); });
+    memSetTab(mem.tab);
+    if(!mem.loaded) memLoad().then(function(){ renderMemTabs(); });
   });
   if($('#btnChatMenu')) $('#btnChatMenu').addEventListener('click', openChatSidebar);
   if($('#btnChatNew')) $('#btnChatNew').addEventListener('click', newChatSession);
@@ -4251,15 +4287,10 @@
 
   // ---------------- 记忆板块的事件绑定 ----------------
   (function bindMemoryUi(){
-    const catsCard=$('#memCatsCard');
-    if(catsCard) catsCard.addEventListener('click', function(){
-      openCatPage();
-    });
-    const thdCard=$('#memThreadsCard');
-    if(thdCard) thdCard.addEventListener('click', function(){ openThreadDrawer(); });
-
-    const btnCatBack=$('#btnCatBack');
-    if(btnCatBack) btnCatBack.addEventListener('click', function(){ show(vMem); renderMemHome(); });
+    if(memTabSetEl) memTabSetEl.addEventListener('click', function(){ memSetTab('set'); });
+    if(memTabThdEl) memTabThdEl.addEventListener('click', function(){ memSetTab('thd'); });
+    if(btnMemThdAddEl) btnMemThdAddEl.addEventListener('click', openThreadNew);
+    if(memThdBodyEl) memThdBodyEl.addEventListener('click', memThreadClick);
     const btnSort=$('#btnCatSort');
     if(btnSort) btnSort.addEventListener('click', memOpenSort);
     const btnAdd=$('#btnItemAdd');
@@ -4267,6 +4298,8 @@
       if(!S.books.filter(function(b){ return b && !b.deletedAt; }).length){ toast('先在书架建一本书'); return; }
       openItemDetail(null);
     });
+    const catAddBtn=$('#btnCatAdd');
+    if(catAddBtn) catAddBtn.addEventListener('click', function(){ openCatNew(); });
     if(catBarEl) catBarEl.addEventListener('click', function(e){
       const t=e && e.target;
       const key=t && t.dataset ? t.dataset.cat : null;
@@ -4282,7 +4315,7 @@
       if(node && node.dataset && node.dataset.item) openItemDetail(node.dataset.item);
     });
     const itemBack=$('#btnItemBack');
-    if(itemBack) itemBack.addEventListener('click', function(){ show(vCat); renderCatPage(); });
+    if(itemBack) itemBack.addEventListener('click', function(){ show(vMem); memSetTab('set'); });
 
     if($('#btnCatNewClose')) $('#btnCatNewClose').addEventListener('click', closeCatNew);
     if($('#btnCatNewCancel')) $('#btnCatNewCancel').addEventListener('click', closeCatNew);
@@ -4298,23 +4331,7 @@
     if($('#btnThdClose')) $('#btnThdClose').addEventListener('click', closeThreadDrawer);
     if(thdMaskEl) thdMaskEl.addEventListener('click', function(e){ if(e.target===thdMaskEl) closeThreadDrawer(); });
     if(btnThdAddEl) btnThdAddEl.addEventListener('click', openThreadNew);
-    if(thdBodyEl) thdBodyEl.addEventListener('click', function(e){
-      const t=e && e.target;
-      if(!t || !t.dataset) return;
-      if(t.dataset.mk){ memResolveThread(t.dataset.mk); return; }
-      if(t.dataset.sec){
-        if(t.dataset.sec==='un') mem.thdOpen.un=!mem.thdOpen.un;
-        else mem.thdOpen.rs=!mem.thdOpen.rs;
-        renderThreadDrawer();
-        return;
-      }
-      let node=t;
-      while(node && node.dataset && !node.dataset.thd) node=node.parentNode;
-      if(node && node.dataset && node.dataset.thd){
-        const rec=mem.threads.filter(function(x){ return x.id===node.dataset.thd; })[0];
-        if(rec) memGotoThread(rec);
-      }
-    });
+    if(thdBodyEl) thdBodyEl.addEventListener('click', memThreadClick);
     if($('#btnThdNewCancel')) $('#btnThdNewCancel').addEventListener('click', closeThreadNew);
     if($('#btnThdNewSave')) $('#btnThdNewSave').addEventListener('click', saveThreadNew);
     if(thdNewMaskEl) thdNewMaskEl.addEventListener('click', function(e){ if(e.target===thdNewMaskEl) closeThreadNew(); });
@@ -4362,32 +4379,33 @@
     wrap.style.display='';
     const pRows=DEV_PROMPT_KEYS.map(function(k){
       const d=DEV_DEFS[k];
-      return '<div class="set-row" style="display:block;padding:10px 12px">'+
-        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">'+
-          '<span style="flex:1;font-size:13px;color:var(--sub)">'+esc(d.label)+'</span>'+
-          '<button id="devSave_'+k+'" style="padding:4px 10px;font-size:12.5px">保存</button>'+
-          '<button id="devReset_'+k+'" class="ghost" style="padding:4px 8px;font-size:12px">恢复默认</button>'+
+      return '<div class="dev-p">'+
+        '<div class="dev-phead">'+
+          '<span class="nm">'+esc(d.label)+'</span>'+
+          '<button id="devSave_'+k+'">保存</button>'+
+          '<button id="devReset_'+k+'" class="rst">恢复默认</button>'+
         '</div>'+
-        '<textarea id="devP_'+k+'" style="width:100%;min-height:86px;font-size:13px;line-height:1.5;border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--card);color:var(--fg)"></textarea>'+
+        '<textarea id="devP_'+k+'"></textarea>'+
       '</div>';
     }).join('');
     const nRows=DEV_NUM_KEYS.map(function(k){
       const d=DEV_DEFS[k];
-      return '<div class="set-row"><label>'+esc(d.label)+'</label>'+
-        '<input id="devN_'+k+'" type="number" min="'+d.min+'" max="'+d.max+'" step="'+(k==='temperature'?'0.1':'1')+'" style="width:96px">'+
-        '<span style="color:var(--sub);font-size:11.5px;min-width:86px">'+d.min+' ~ '+d.max+'</span>'+
-        '<button id="devReset_'+k+'" class="ghost" style="padding:4px 8px;font-size:12px">恢复默认</button></div>';
+      return '<div class="dev-row">'+
+        '<label for="devN_'+k+'">'+esc(d.label)+'</label>'+
+        '<input id="devN_'+k+'" type="number" min="'+d.min+'" max="'+d.max+'" step="'+(k==='temperature'?'0.1':'1')+'">'+
+        '<span class="rng">'+d.min+' ~ '+d.max+'</span>'+
+        '<button id="devReset_'+k+'" class="rst">恢复默认</button></div>';
     }).join('');
 
     wrap.innerHTML=
       '<div class="set-sec"><div class="set-sec-t">开发者</div><div class="set-card">'+
-        '<div class="set-row"><span style="flex:1;color:var(--sub);font-size:12.5px">改完立即生效；关闭后隐藏但保留</span>'+
+        '<div class="dev-top"><span class="tip">改完立即生效；关闭后隐藏但保留</span>'+
           '<button id="devOffBtn" class="ghost">关闭</button>'+
           '<button id="devResetAllBtn">全部恢复默认</button></div>'+
         pRows + nRows +
       '</div></div>'+
       '<div class="set-sec"><div class="set-card">'+
-        '<div class="set-row"><span style="flex:1;color:var(--sub);font-size:12.5px">提示词 + 参数，可跨机器复制</span>'+
+        '<div class="dev-io"><span class="tip">提示词 + 参数，可跨机器复制</span>'+
           '<button id="devExportBtn">导出配置</button><button id="devImportBtn">导入配置</button></div>'+
       '</div></div>';
 
@@ -4476,7 +4494,7 @@
     const prompts={}, params={};
     DEV_PROMPT_KEYS.forEach(function(k){ prompts[k]=devGet(k); });
     DEV_NUM_KEYS.forEach(function(k){ params[k]=devGet(k); });
-    const json=JSON.stringify({ app:'码字台', version:'1.3.7', prompts:prompts, params:params }, null, 2);
+    const json=JSON.stringify({ app:'码字台', version:'1.3.8', prompts:prompts, params:params }, null, 2);
     devIoDialog('导出配置', json, null, '复制');
   }
 
@@ -4536,8 +4554,8 @@
   }
 
   function openCatPage(){
-    renderCatPage();
-    show(vCat);
+    show(vMem);
+    memSetTab('set');
   }
 
   (function bindItemSaveTop(){
@@ -4839,7 +4857,8 @@
   }
 
   const mem={ loaded:false, loading:false, cats:[], items:[], threads:[], cat:'character',
-    sort:'book', detailId:null, detailNew:false, editingCat:null, thdOpen:{ un:true, rs:false }, flashTimer:null };
+    sort:'book', detailId:null, detailNew:false, editingCat:null, thdOpen:{ un:true, rs:false }, flashTimer:null,
+    tab:'set', tabReady:false, scrollSet:0, scrollThd:0 };
   const _memFiles={ categories:'', items:'', threads:'' };
 
   function memConfirm(msg){
@@ -4921,8 +4940,7 @@
       mem.loaded=true;
     }catch(e){}
     mem.loading=false;
-    renderMemHome();
-    if(vCat && vCat.classList.contains('on')) renderCatPage();
+    renderMemTabs();
   }
 
   async function memSaveCats(){
@@ -4970,22 +4988,83 @@
     return v==='name' ? '首字母' : (v==='time' ? '加入时间' : '按书籍');
   }
 
-  function renderMemHome(){
-    const total=mem.items.filter(function(it){ return !it.deletedAt; }).length;
-    const cn2=mem.cats.length;
-    if(memStatEl) memStatEl.textContent=total?String(total):'';
-    if(memCatsSubEl){
-      memCatsSubEl.textContent = total
-        ? (total+' 条设定 · '+cn2+' 个大类')
-        : '还没有，点进去加第一条';
+  function memSaveScroll(which){
+    if(which==='thd'){
+      if(memThdMainEl && typeof memThdMainEl.scrollTop==='number') mem.scrollThd=memThdMainEl.scrollTop;
+    }else{
+      if(memSetMainEl && typeof memSetMainEl.scrollTop==='number') mem.scrollSet=memSetMainEl.scrollTop;
     }
-    if(memThreadsSubEl){
-      const b=memCurBook();
-      if(!b){ memThreadsSubEl.textContent='先打开一本书'; }
-      else{
-        const un=mem.threads.filter(function(t){ return t.bookId===b.id && !t.resolved; }).length;
-        memThreadsSubEl.textContent='《'+b.title+'》未回收 '+un;
-      }
+  }
+  function memRestoreScroll(which){
+    const el = which==='thd' ? memThdMainEl : memSetMainEl;
+    const v = which==='thd' ? mem.scrollThd : mem.scrollSet;
+    if(el && typeof el.scrollTop==='number'){ try{ el.scrollTop=v||0; }catch(e){} }
+  }
+  function memSetTab(t){
+    const next=(t==='thd')?'thd':'set';
+    if(mem.tabReady && mem.tab!==next) memSaveScroll(mem.tab);
+    mem.tab=next;
+    mem.tabReady=true;
+    if(memTabSetEl) memTabSetEl.classList.toggle('on', next==='set');
+    if(memTabThdEl) memTabThdEl.classList.toggle('on', next==='thd');
+    if(memPaneSetEl) memPaneSetEl.style.display = next==='set' ? '' : 'none';
+    if(memPaneThdEl) memPaneThdEl.style.display = next==='thd' ? '' : 'none';
+    renderMemTabs();
+    memRestoreScroll(next);
+  }
+  function renderMemTabs(){
+    if(mem.tab==='thd') renderMemThreadTab();
+    else renderCatPage();
+  }
+
+  function memThreadBodyHtml(b){
+    const all=memThreadsOf(b.id);
+    const un=all.filter(function(t){ return !t.resolved; });
+    const rs=all.filter(function(t){ return !!t.resolved; });
+    function row(t){
+      const no=t.chapterNo?('第'+t.chapterNo+'章'):'（未记章号）';
+      const rsLine=t.resolved ? ('<span class="rs">已收于第'+(t.resolvedChapterNo||'?')+'章</span>') : '';
+      return '<div class="thd-item" data-thd="'+esc(t.id)+'">'+
+        '<div class="tx"><span class="no">'+esc(no)+'</span>'+esc(t.text)+rsLine+'</div>'+
+        (t.resolved?'':'<button class="mk" data-mk="'+esc(t.id)+'">标记已收</button>')+
+        '</div>';
+    }
+    const openUn=mem.thdOpen.un, openRs=mem.thdOpen.rs;
+    let html='';
+    html+='<div class="thd-sec" data-sec="un">'+(openUn?'▾':'▸')+' 未回收 <span class="bar2">('+un.length+')</span></div>';
+    if(openUn) html+= un.length ? un.map(row).join('') : '<div class="thd-empty">还没有未回收的伏笔。点下面「+ 记一条」。</div>';
+    html+='<div class="thd-sec" data-sec="rs">'+(openRs?'▾':'▸')+' 已回收 <span class="bar2">('+rs.length+')</span></div>';
+    if(openRs) html+= rs.length ? rs.map(row).join('') : '<div class="thd-empty">还没有已回收的伏笔。</div>';
+    return html;
+  }
+
+  function renderMemThreadTab(){
+    const b=memCurBook();
+    if(memThdBookEl) memThdBookEl.textContent = b ? ('《'+b.title+'》') : '先打开一本书';
+    if(btnMemThdAddEl) btnMemThdAddEl.disabled = !b;
+    if(!memThdBodyEl) return;
+    if(!b){
+      memThdBodyEl.innerHTML='<div class="empty">先打开一本书。<br>伏笔只属于当前这一本。</div>';
+      return;
+    }
+    memThdBodyEl.innerHTML=memThreadBodyHtml(b);
+  }
+
+  function memThreadClick(e){
+    const t=e && e.target;
+    if(!t || !t.dataset) return;
+    if(t.dataset.mk){ memResolveThread(t.dataset.mk); return; }
+    if(t.dataset.sec){
+      if(t.dataset.sec==='un') mem.thdOpen.un=!mem.thdOpen.un;
+      else mem.thdOpen.rs=!mem.thdOpen.rs;
+      renderThreadDrawer(); renderMemThreadTab();
+      return;
+    }
+    let node=t;
+    while(node && node.dataset && !node.dataset.thd) node=node.parentNode;
+    if(node && node.dataset && node.dataset.thd){
+      const rec=mem.threads.filter(function(x){ return x.id===node.dataset.thd; })[0];
+      if(rec) memGotoThread(rec);
     }
   }
 
@@ -5006,7 +5085,6 @@
         return '<button class="catchip'+(c.key===mem.cat?' on':'')+'" data-cat="'+esc(c.key)+'">'+
           esc(c.name)+'<span class="cn2">'+memCountCat(c.key)+'</span></button>';
       }).join('');
-      html+='<button class="catchip add" data-cat="__add">＋</button>';
       catBarEl.innerHTML=html;
     }
     const sortBtn=$('#btnCatSort');
@@ -5168,8 +5246,8 @@
     const ok=await memSaveItems();
     if(!ok) return;
     mem.cat=cat;
-    renderCatPage(); renderMemHome();
-    show(vCat);
+    renderMemTabs();
+    show(vMem); memSetTab('set');
     toast('已保存');
   }
 
@@ -5180,8 +5258,8 @@
     mem.items=mem.items.filter(function(x){ return x.id!==it.id; });
     const ok=await memSaveItems();
     if(!ok) return;
-    renderCatPage(); renderMemHome();
-    show(vCat);
+    renderMemTabs();
+    show(vMem); memSetTab('set');
     toast('已删除');
   }
 
@@ -5364,7 +5442,8 @@
       mem.cat=key;
     }
     closeCatNew();
-    renderCatPage(); renderMemHome(); show(vCat);
+    renderMemTabs();
+    show(vMem); memSetTab('set');
     toast('已保存「'+name+'」');
   }
 
@@ -5377,7 +5456,7 @@
     if(!ok) return;
     if(mem.cat===cat.key) mem.cat=mem.cats[0].key;
     closeCatNew();
-    renderCatPage(); renderMemHome();
+    renderMemTabs();
     toast('已删除大类');
   }
 
@@ -5447,24 +5526,7 @@
       return;
     }
     if(btnThdAddEl) btnThdAddEl.disabled=false;
-    const all=memThreadsOf(b.id);
-    const un=all.filter(function(t){ return !t.resolved; });
-    const rs=all.filter(function(t){ return !!t.resolved; });
-    function row(t){
-      const no=t.chapterNo?('第'+t.chapterNo+'章'):'（未记章号）';
-      const rsLine=t.resolved ? ('<span class="rs">已收于第'+(t.resolvedChapterNo||'?')+'章</span>') : '';
-      return '<div class="thd-item" data-thd="'+esc(t.id)+'">'+
-        '<div class="tx"><span class="no">'+esc(no)+'</span>'+esc(t.text)+rsLine+'</div>'+
-        (t.resolved?'':'<button class="mk" data-mk="'+esc(t.id)+'">标记已收</button>')+
-        '</div>';
-    }
-    const openUn=mem.thdOpen.un, openRs=mem.thdOpen.rs;
-    let html='';
-    html+='<div class="thd-sec" data-sec="un">'+(openUn?'▾':'▸')+' 未回收 <span class="bar2">('+un.length+')</span></div>';
-    if(openUn) html+= un.length ? un.map(row).join('') : '<div class="thd-empty">还没有未回收的伏笔。点下面「+ 记一条」。</div>';
-    html+='<div class="thd-sec" data-sec="rs">'+(openRs?'▾':'▸')+' 已回收 <span class="bar2">('+rs.length+')</span></div>';
-    if(openRs) html+= rs.length ? rs.map(row).join('') : '<div class="thd-empty">还没有已回收的伏笔。</div>';
-    thdBodyEl.innerHTML=html;
+    thdBodyEl.innerHTML=memThreadBodyHtml(b);
   }
 
   function openThreadNew(){
@@ -5511,7 +5573,7 @@
     const ok=await memSaveThreads();
     if(!ok){ mem.threads.pop(); return; }
     closeThreadNew();
-    renderThreadDrawer(); renderMemHome();
+    renderThreadDrawer(); renderMemThreadTab();
     toast('已记一条');
   }
 
@@ -5543,7 +5605,7 @@
     t.updatedAt=Date.now();
     const ok=await memSaveThreads();
     if(!ok){ t.resolved=false; return; }
-    renderThreadDrawer(); renderMemHome();
+    renderThreadDrawer(); renderMemThreadTab();
     toast('已标记回收');
   }
 
