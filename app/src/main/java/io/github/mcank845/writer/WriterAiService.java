@@ -2553,23 +2553,36 @@ public final class WriterAiService {
     }
 
     /** 自由对话（带只读工具循环，最多 3 次工具调用；深度思考开关仅透传 thinking 参数）。 */
+    private static final String EXTERNAL_SYSTEM_PROMPT =
+            "你是通用写作助手（外部窗口 · 无上下文模式）。"
+            + "你不掌握任何书籍、章节、设定或摘要上下文，也无权读取任何书稿。"
+            + "请仅依据用户当前消息给出简洁、结构化、可直接粘贴使用的单点建议或任务书压缩件。"
+            + "禁止虚构书中内容，禁止声称已读取任何章节。";
+
     public JSONObject aiChat(JSONObject payload, ReadOnlyLibrary lib, StreamCallback cb) {
         long t0 = System.currentTimeMillis();
         String reqId = payload != null ? payload.optString("reqId", "") : "";
         boolean deepThink = payload != null && payload.optBoolean("deepThink", false);
+        boolean externalMode = payload != null && payload.optBoolean("external", false);
         AiCfg cfg = toAiCfg(readCfgObject(), null);
 
         cfg = applyDevOverride(cfg, payload != null ? payload.optJSONObject("dev") : null);
-        String chatSystem = (cfg.chatSystem == null || cfg.chatSystem.trim().isEmpty())
-                ? CHAT_SYSTEM_PROMPT : cfg.chatSystem;
-        // v2.0.4 A2：自由对话按需附上最近几章摘要（受条数与总字数上限约束）
-        String prevSumBlock = formatPrevSummariesBlock(
-                payload != null ? payload.optJSONArray("prevSummaries") : null,
-                payload != null ? payload.optInt("summaryCount", DEFAULT_SUMMARY_COUNT) : DEFAULT_SUMMARY_COUNT,
-                payload != null ? payload.optInt("summaryMaxChars", DEFAULT_SUMMARY_MAX_CHARS) : DEFAULT_SUMMARY_MAX_CHARS
-        );
-        if (!prevSumBlock.isEmpty()) {
-            chatSystem = chatSystem + "\n\n" + prevSumBlock;
+        String chatSystem;
+        if (externalMode) {
+            // v2.0.6 A4：外部窗口强制无上下文、禁用摘要与读章工具
+            chatSystem = EXTERNAL_SYSTEM_PROMPT;
+        } else {
+            chatSystem = (cfg.chatSystem == null || cfg.chatSystem.trim().isEmpty())
+                    ? CHAT_SYSTEM_PROMPT : cfg.chatSystem;
+            // v2.0.4 A2：自由对话按需附上最近几章摘要（受条数与总字数上限约束）
+            String prevSumBlock = formatPrevSummariesBlock(
+                    payload != null ? payload.optJSONArray("prevSummaries") : null,
+                    payload != null ? payload.optInt("summaryCount", DEFAULT_SUMMARY_COUNT) : DEFAULT_SUMMARY_COUNT,
+                    payload != null ? payload.optInt("summaryMaxChars", DEFAULT_SUMMARY_MAX_CHARS) : DEFAULT_SUMMARY_MAX_CHARS
+            );
+            if (!prevSumBlock.isEmpty()) {
+                chatSystem = chatSystem + "\n\n" + prevSumBlock;
+            }
         }
 
         JSONArray inputMsgs = payload != null ? payload.optJSONArray("messages") : null;
@@ -2613,14 +2626,23 @@ public final class WriterAiService {
         String finalReply = "";
         boolean gotFinalAnswer = false;
 
+        int maxToolRounds = externalMode ? 1 : MAX_TOOL_ROUNDS;
+        ReadOnlyLibrary effLib = externalMode ? null : lib;
         try {
-            for (int toolRound = 0; toolRound < MAX_TOOL_ROUNDS; toolRound++) {
+            for (int toolRound = 0; toolRound < maxToolRounds; toolRound++) {
                 if (cancelFlag.get()) break;
                 ToolSafeStreamCallback turnCb = new ToolSafeStreamCallback(cb);
                 String rawTurn = providerFor(cfg).chatMessagesStream(
                         cfg, key, chatSystem, convMsgs, cfg.maxTokens, false, deepThink, turnCb, reqId, cancelFlag);
                 totalReplyChars += rawTurn.length();
                 if (cancelFlag.get()) {
+                    turnCb.flushIfNonTool(reqId);
+                    finalReply = stripToolLines(rawTurn);
+                    gotFinalAnswer = true;
+                    break;
+                }
+
+                if (externalMode) {
                     turnCb.flushIfNonTool(reqId);
                     finalReply = stripToolLines(rawTurn);
                     gotFinalAnswer = true;
@@ -2637,7 +2659,7 @@ public final class WriterAiService {
 
                 String toolName = m.group(1);
                 String toolArgsJson = m.group(2) == null ? "{}" : m.group(2);
-                String toolResult = executeReadOnlyTool(toolName, toolArgsJson, lib, toolReads,
+                String toolResult = executeReadOnlyTool(toolName, toolArgsJson, effLib, toolReads,
                         cfg.readChapterMaxChars);
 
                 convMsgs.put(new JSONObject().put("role", "assistant").put("content", rawTurn));

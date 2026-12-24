@@ -388,6 +388,48 @@
   .dev-pfoot button.rst{color:var(--sub);border-color:var(--bd)}
   .dev-io{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px}
   .dev-io .tip{flex:1;min-width:8em;color:var(--sub);font-size:12.5px}
+
+  /* ---------- v2.0.6 A4：应用内 AI 悬浮窗（按书隔离、最多一个、可拖动） ---------- */
+  #aiFloatWin{
+    position:fixed;right:12px;bottom:76px;width:276px;max-width:calc(100vw - 20px);
+    background:var(--bar);color:var(--fg);border:1px solid var(--bd);border-radius:14px;
+    box-shadow:0 8px 26px rgba(0,0,0,.22);z-index:42;display:none;flex-direction:column;
+    overflow:hidden;font-size:12.5px;
+  }
+  #aiFloatWin.on{display:flex}
+  #aiFloatWin.min .af-body{display:none}
+  .af-head{
+    display:flex;align-items:center;gap:6px;padding:7px 10px;
+    background:var(--bg);border-bottom:1px solid var(--bd);cursor:move;user-select:none;touch-action:none;
+  }
+  #aiFloatWin.min .af-head{border-bottom:none}
+  .af-title{flex:1;min-width:0;font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .af-head button{
+    border:1px solid var(--bd);background:transparent;color:var(--fg);
+    border-radius:7px;padding:2px 7px;font-size:11.5px;line-height:1.4;cursor:pointer;flex:none;
+  }
+  .af-head button.af-sync{border-color:var(--acc);color:var(--acc)}
+  .af-body{padding:9px 10px;display:flex;flex-direction:column;gap:7px;max-height:52vh;overflow-y:auto}
+  .af-meta{color:var(--sub);font-size:11.5px;line-height:1.55;word-break:break-all}
+  .af-stat-pill{display:inline-block;padding:1px 6px;border-radius:99px;font-size:10.5px;background:rgba(127,127,127,.14);color:var(--fg);margin-right:4px}
+  .af-stat-pill.warn{background:rgba(217,119,6,.16);color:#b45309}
+  .af-stat-pill.ok{background:rgba(22,163,74,.14);color:#15803d}
+  .af-brief{
+    padding:6px 8px;border:1px dashed var(--bd);border-radius:8px;
+    background:var(--bg);font-size:11.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;
+  }
+  .af-brief-head{display:flex;align-items:center;justify-content:space-between;color:var(--sub);font-size:11px;margin-bottom:3px}
+  .af-brief-head button{border:none;background:transparent;color:var(--sub);font-size:11px;padding:0 2px;cursor:pointer}
+  .af-acts{display:flex;flex-wrap:wrap;gap:6px}
+  .af-acts button{
+    flex:1 1 auto;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);
+    background:transparent;color:var(--fg);font-size:11.5px;white-space:nowrap;cursor:pointer;
+  }
+  .af-acts button.pri{border-color:var(--acc);color:var(--acc)}
+  .ext-note{
+    font-size:11.5px;line-height:1.5;color:#b45309;background:rgba(217,119,6,.10);
+    border:1px solid rgba(217,119,6,.28);border-radius:8px;padding:6px 8px;margin-bottom:8px;
+  }
 </style>
 </head>
 <body>
@@ -452,6 +494,7 @@
   <header style="height:56px">
     <button id="btnChatMenu" aria-label="对话列表">≡</button>
     <span id="chatTitle" style="flex:1;min-width:0;text-align:center;font-size:15px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">新对话</span>
+    <button id="btnChatExt" aria-label="外部窗口" title="外部窗口（无上下文）" style="font-size:12px;padding:5px 8px;white-space:nowrap">外部</button>
     <button id="btnChatNew" aria-label="新对话">⊕</button>
   </header>
   <div class="chat-msgs" id="chatMsgs"></div>
@@ -565,6 +608,16 @@
   <button id="tabChat" class="tabbtn"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H9l-4.5 3v-4.2A7.5 7.5 0 0 1 12.5 4a7.5 7.5 0 0 1 8 7.5z"/><path d="M9 11.5h.01M13 11.5h.01M17 11.5h.01"/></svg></span><span>对话</span></button>
   <button id="tabMem" class="tabbtn"><span class="ti"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2-6.5 4.2v-16a1 1 0 0 1 1-1z"/></svg></span><span>记忆</span></button>
 </nav>
+
+<div id="aiFloatWin" role="region" aria-label="AI 悬浮窗">
+  <div class="af-head" id="aiFloatHead">
+    <span class="af-title" id="aiFloatTitle">AI 悬浮窗</span>
+    <button type="button" id="btnAfSync" class="af-sync">同步</button>
+    <button type="button" id="btnAfMin" aria-label="折叠">−</button>
+    <button type="button" id="btnAfClose" aria-label="关闭">✕</button>
+  </div>
+  <div class="af-body" id="aiFloatBody"></div>
+</div>
 
 <input type="file" id="fileImport" accept=".json" style="display:none">
 <input type="file" id="fileTxt" accept=".txt,text/plain" multiple style="display:none">
@@ -2104,6 +2157,7 @@
     if(dynamicMasksShown().length) return true;
     if(aiState && aiState.open) return true;
     if(typeof cfState!=='undefined' && cfState && cfState.open) return true;
+    if(typeof a4FloatState!=='undefined' && a4FloatState && a4FloatState.open) return true;
     return currentView() !== 'shelf';
   };
   window.__writerGoBack = function(){
@@ -2116,6 +2170,7 @@
     if(dynMasks.length){ dynMasks[dynMasks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     if(typeof cfState!=='undefined' && cfState && cfState.open){ closeCfDrawer(); return true; }
+    if(typeof a4FloatState!=='undefined' && a4FloatState && a4FloatState.open){ closeAiFloatWin(); return true; }
     const cur = currentView();
     if(cur==='item'){ backFromItem(); return true; }
     if(cur==='mem'){ show(vShelf); return true; }
@@ -2231,6 +2286,7 @@
     mirrorReset();
     captureEditCtx();
     loadHist(id);
+    if(typeof a4SyncFloatIfOpen==='function') a4SyncFloatIfOpen('openChapter');
     if(indentFixed){
       const ok=await sPut('chapters',c);
       if(!ok){
@@ -3149,6 +3205,7 @@
       { label:'导出整本 JSON', fn:function(){ exportBookJSON(b); }},
       { label:'导出这本书的设定与伏笔', fn:function(){ exportBookMemory(b); }},
       { label:'AI 检查设定冲突', fn:function(){ openBookConflictCheck(b); }},
+      { label:'AI 悬浮窗（按书隔离）', fn:function(){ openAiFloatWin(b.id); }},
       { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
       { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
       { label:'删除这本书（移入回收站）', danger:true, fn:async function(){
@@ -4642,7 +4699,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.5（20005）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.6（20006）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -6096,6 +6153,7 @@
     if(!mem.loaded) memLoad().then(function(){ renderMemTabs(); });
   });
   if($('#btnChatMenu')) $('#btnChatMenu').addEventListener('click', openChatSidebar);
+  if($('#btnChatExt')) $('#btnChatExt').addEventListener('click', openExternalAiWindow);
   if($('#btnChatNew')) $('#btnChatNew').addEventListener('click', newChatSession);
   if($('#btnChatSideClose')) $('#btnChatSideClose').addEventListener('click', closeChatSidebar);
   if($('#btnChatSideNew')) $('#btnChatSideNew').addEventListener('click', newChatSession);
@@ -6423,6 +6481,7 @@
       { label:'AI 检查设定冲突', fn:function(){ openAiConflictCheck(); }},
       { label:'章节摘要', fn:function(){ openChapterSummaryModal(c.id); }},
       { label:'AI 抽取设定', fn:function(){ openAiExtractItems(c.id); }},
+      { label:'AI 悬浮窗（按书隔离）', fn:function(){ openAiFloatWin(c.bookId); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
         if(!S.bookId){ toast('先打开一本书'); return; }
@@ -6767,6 +6826,7 @@
     if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
     scheduleSave();
     syncLastEdValue();
+    if(typeof a4ScheduleFloatSync==='function') a4ScheduleFloatSync();
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
     else ensureCaretVisible();
   });
@@ -7214,6 +7274,370 @@
       ta.value=''; btnDel.style.display='none';
       hintEl.textContent='已删除该章摘要（正文不受任何影响）。';
       toast('摘要已删除');
+    });
+  }
+
+  // ---------------- v2.0.6 A4：应用内 AI 悬浮窗（按书隔离/最多一个）+ 外部窗口（无上下文）+ 单向压缩件桥 ----------------
+  const A4_MAX_BRIEF_CHARS = 800;
+  const aiFloatWinEl = $('#aiFloatWin');
+  const aiFloatHeadEl = $('#aiFloatHead');
+  const aiFloatTitleEl = $('#aiFloatTitle');
+  const aiFloatBodyEl = $('#aiFloatBody');
+  const btnAfSyncEl = $('#btnAfSync');
+  const btnAfMinEl = $('#btnAfMin');
+  const btnAfCloseEl = $('#btnAfClose');
+  const a4FloatState = {
+    open: false,
+    min: false,
+    bookId: null,
+    syncAt: 0,
+    syncReason: '',
+    syncChId: null,
+    syncWords: 0,
+    syncStatus: 'idle', // 'ok' | 'other-book' | 'no-ch'
+    taskBrief: '',
+    taskBriefAt: 0,
+    syncTimer: 0,
+    dragBound: false
+  };
+
+  function a4BookById(bookId){
+    return S.books.filter(function(b){ return b && b.id===bookId; })[0] || null;
+  }
+  function a4TruncateBrief(txt){
+    const s = String(txt||'').replace(/\r\n?/g,'\n').trim();
+    if(s.length <= A4_MAX_BRIEF_CHARS) return s;
+    return s.slice(0, A4_MAX_BRIEF_CHARS);
+  }
+  function a4ComputeSync(reason){
+    const bid = a4FloatState.bookId;
+    const activeCh = (S.chId && S.chapters[S.chId]) ? S.chapters[S.chId] : null;
+    a4FloatState.syncAt = Date.now();
+    a4FloatState.syncReason = reason || 'manual';
+    if(!bid){
+      a4FloatState.syncChId = null;
+      a4FloatState.syncWords = 0;
+      a4FloatState.syncStatus = 'no-ch';
+      return;
+    }
+    if(activeCh && activeCh.bookId === bid){
+      const liveText = (currentView()==='edit' && ed) ? (ed.value||'') : (activeCh.content||'');
+      a4FloatState.syncChId = activeCh.id;
+      a4FloatState.syncWords = cn(liveText);
+      a4FloatState.syncStatus = 'ok';
+    } else if(activeCh && activeCh.bookId !== bid){
+      a4FloatState.syncChId = null;
+      a4FloatState.syncWords = 0;
+      a4FloatState.syncStatus = 'other-book';
+    } else {
+      a4FloatState.syncChId = null;
+      a4FloatState.syncWords = 0;
+      a4FloatState.syncStatus = 'no-ch';
+    }
+  }
+  function renderAiFloatWin(){
+    if(!aiFloatWinEl || !aiFloatBodyEl) return;
+    aiFloatWinEl.classList.toggle('on', !!a4FloatState.open);
+    aiFloatWinEl.classList.toggle('min', !!a4FloatState.min);
+    if(btnAfMinEl) btnAfMinEl.textContent = a4FloatState.min ? '+' : '−';
+    if(!a4FloatState.open) return;
+
+    const b = a4BookById(a4FloatState.bookId);
+    const bName = b ? (b.title || '未命名') : '未知书籍';
+    if(aiFloatTitleEl) aiFloatTitleEl.textContent = '悬浮窗 · 《' + bName + '》';
+
+    const items = memItemsOf(a4FloatState.bookId);
+    const threads = memThreadsOf(a4FloatState.bookId);
+    const sums = (mem.summaries||[]).filter(function(s){ return s && s.bookId===a4FloatState.bookId; });
+
+    let statusPill = '';
+    let chLine = '';
+    if(a4FloatState.syncStatus === 'ok'){
+      const ch = S.chapters[a4FloatState.syncChId];
+      const chName = ch ? ('第' + (ch.seq||'?') + '章《' + (ch.title||'未命名') + '》') : '当前章';
+      statusPill = '<span class="af-stat-pill ok">已同步</span>';
+      chLine = '<div>当前章：' + esc(chName) + ' · <b>' + a4FloatState.syncWords + ' 字</b>（只读）</div>';
+    } else if(a4FloatState.syncStatus === 'other-book'){
+      statusPill = '<span class="af-stat-pill warn">隔离中</span>';
+      chLine = '<div style="color:#b45309">编辑器已切到其他书；本窗严格隔离在《' + esc(bName) + '》，不读取其他书正文。</div>';
+    } else {
+      statusPill = '<span class="af-stat-pill">待打开章节</span>';
+      chLine = '<div>未打开本书章节，仅显示本书设定 / 伏笔 / 摘要计数。</div>';
+    }
+
+    let briefHtml = '';
+    if(a4FloatState.taskBrief){
+      briefHtml =
+        '<div class="af-brief">'+
+          '<div class="af-brief-head"><span>压缩任务书（'+a4FloatState.taskBrief.length+'/'+A4_MAX_BRIEF_CHARS+' 字 · 单向桥）</span>'+
+            '<button type="button" id="btnAfClearBrief">清空</button></div>'+
+          '<div id="afBriefText">'+esc(a4FloatState.taskBrief)+'</div>'+
+        '</div>';
+    }
+
+    const syncTimeStr = a4FloatState.syncAt ? fmtTime(a4FloatState.syncAt) : '未同步';
+    aiFloatBodyEl.innerHTML =
+      '<div class="af-meta">'+
+        statusPill + '<span style="font-size:11px;color:var(--sub)">同步：' + esc(syncTimeStr) + '</span>'+
+        chLine +
+        '<div>本书：设定 <b>' + items.length + '</b> · 伏笔 <b>' + threads.length + '</b> · 摘要 <b>' + sums.length + '</b></div>'+
+        '<div style="font-size:10.5px;color:var(--sub)">内圈按书隔离 · 最多一个窗口 · AI 只读正文</div>'+
+      '</div>'+
+      briefHtml +
+      '<div class="af-acts">'+
+        '<button type="button" class="pri" id="btnAfCheck">查病句</button>'+
+        '<button type="button" id="btnAfConflict">查冲突</button>'+
+        '<button type="button" id="btnAfSummary">摘要</button>'+
+        '<button type="button" id="btnAfExt">外部窗口</button>'+
+      '</div>';
+
+    const btnClr = $('#btnAfClearBrief');
+    if(btnClr) btnClr.addEventListener('click', function(){
+      a4FloatState.taskBrief = '';
+      a4FloatState.taskBriefAt = 0;
+      renderAiFloatWin();
+      toast('已清空任务书');
+    });
+    const btnChk = $('#btnAfCheck');
+    if(btnChk) btnChk.addEventListener('click', function(){
+      if(a4FloatState.syncStatus !== 'ok'){ toast('请先打开本书的章节'); return; }
+      openAiProofread();
+    });
+    const btnCf = $('#btnAfConflict');
+    if(btnCf) btnCf.addEventListener('click', function(){
+      if(a4FloatState.syncStatus === 'ok') openAiConflictCheck();
+      else {
+        const bk = a4BookById(a4FloatState.bookId);
+        if(bk) openBookConflictCheck(bk);
+        else toast('未找到对应书籍');
+      }
+    });
+    const btnSm = $('#btnAfSummary');
+    if(btnSm) btnSm.addEventListener('click', function(){
+      if(a4FloatState.syncStatus !== 'ok' || !a4FloatState.syncChId){ toast('请先打开本书的章节'); return; }
+      openChapterSummaryModal(a4FloatState.syncChId);
+    });
+    const btnEx = $('#btnAfExt');
+    if(btnEx) btnEx.addEventListener('click', openExternalAiWindow);
+  }
+  function a4BindDrag(){
+    if(!aiFloatHeadEl || !aiFloatWinEl || a4FloatState.dragBound) return;
+    a4FloatState.dragBound = true;
+    let dragging = false, sx = 0, sy = 0, origL = 0, origT = 0;
+    function startDrag(cx, cy, target){
+      if(target && target.tagName === 'BUTTON') return;
+      const rect = aiFloatWinEl.getBoundingClientRect();
+      dragging = true; sx = cx; sy = cy; origL = rect.left; origT = rect.top;
+      aiFloatWinEl.style.left = rect.left + 'px';
+      aiFloatWinEl.style.top = rect.top + 'px';
+      aiFloatWinEl.style.right = 'auto';
+      aiFloatWinEl.style.bottom = 'auto';
+    }
+    function moveDrag(cx, cy){
+      if(!dragging) return;
+      const w = aiFloatWinEl.offsetWidth || 260;
+      const h = aiFloatWinEl.offsetHeight || 40;
+      const vw = window.innerWidth || 360;
+      const vh = window.innerHeight || 640;
+      const nl = Math.max(4, Math.min(vw - w - 4, origL + (cx - sx)));
+      const nt = Math.max(4, Math.min(vh - h - 4, origT + (cy - sy)));
+      aiFloatWinEl.style.left = nl + 'px';
+      aiFloatWinEl.style.top = nt + 'px';
+    }
+    function endDrag(){ dragging = false; }
+    aiFloatHeadEl.addEventListener('mousedown', function(e){ startDrag(e.clientX, e.clientY, e.target); });
+    window.addEventListener('mousemove', function(e){ moveDrag(e.clientX, e.clientY); });
+    window.addEventListener('mouseup', endDrag);
+    aiFloatHeadEl.addEventListener('touchstart', function(e){
+      if(e.touches && e.touches[0]) startDrag(e.touches[0].clientX, e.touches[0].clientY, e.target);
+    }, { passive:true });
+    window.addEventListener('touchmove', function(e){
+      if(dragging && e.touches && e.touches[0]) moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive:true });
+    window.addEventListener('touchend', endDrag);
+  }
+  async function openAiFloatWin(bookId){
+    const targetBookId = bookId || S.bookId;
+    if(!targetBookId){ toast('请先打开一本书'); return; }
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const replaced = a4FloatState.open && a4FloatState.bookId && a4FloatState.bookId !== targetBookId;
+    a4FloatState.open = true;
+    a4FloatState.min = false;
+    a4FloatState.bookId = targetBookId;
+    a4BindDrag();
+    a4ComputeSync(replaced ? 'replace' : 'open');
+    renderAiFloatWin();
+    devLog('A4_FLOAT_OPEN', 'replaced=' + (replaced ? 1 : 0) + ' status=' + a4FloatState.syncStatus);
+    if(replaced) toast('已替换为新书悬浮窗（最多同时开一个）');
+  }
+  function closeAiFloatWin(){
+    clearTimeout(a4FloatState.syncTimer);
+    a4FloatState.open = false;
+    renderAiFloatWin();
+  }
+  function a4SyncFloatIfOpen(reason){
+    if(!a4FloatState.open) return;
+    a4ComputeSync(reason || 'manual');
+    renderAiFloatWin();
+  }
+  function a4ScheduleFloatSync(){
+    if(!a4FloatState.open) return;
+    clearTimeout(a4FloatState.syncTimer);
+    a4FloatState.syncTimer = setTimeout(function(){
+      a4SyncFloatIfOpen('input');
+    }, 250);
+  }
+  if(btnAfSyncEl) btnAfSyncEl.addEventListener('click', function(){
+    if(!mem.loaded){
+      memLoad().then(function(){ a4SyncFloatIfOpen('manual'); toast('已同步'); });
+      return;
+    }
+    a4SyncFloatIfOpen('manual');
+    toast(a4FloatState.syncStatus==='ok' ? ('已同步 · ' + a4FloatState.syncWords + ' 字') : '已同步本书计数');
+  });
+  if(btnAfMinEl) btnAfMinEl.addEventListener('click', function(){
+    a4FloatState.min = !a4FloatState.min;
+    renderAiFloatWin();
+  });
+  if(btnAfCloseEl) btnAfCloseEl.addEventListener('click', closeAiFloatWin);
+
+  function openExternalAiWindow(){
+    const mask = document.createElement('div');
+    mask.className = 'mask';
+    mask.id = 'extAiWinMask';
+    mask.style.cssText = 'align-items:center;justify-content:center;padding:16px';
+    const box = document.createElement('div');
+    box.className = 'sheet';
+    box.style.cssText = 'width:100%;max-width:460px;max-height:88vh;display:flex;flex-direction:column;border-radius:16px;padding:14px 16px;overflow:auto';
+    box.innerHTML =
+      '<div class="sh" style="padding:0 0 8px;display:flex;align-items:center;justify-content:space-between">'+
+        '<span>外部窗口（无上下文）</span>'+
+        '<button type="button" id="extCloseX" style="border:none;background:transparent;color:var(--sub);font-size:15px">✕</button>'+
+      '</div>'+
+      '<div class="ext-note">外圈模式：<b>不发送</b>任何书名、章节原文、设定或摘要。仅适合单点问答与起草压缩件 / 任务书。单向桥只传 ≤'+A4_MAX_BRIEF_CHARS+' 字压缩件，注入悬浮窗前必须你确认。</div>'+
+      '<div class="frow"><label>问题 / 指令</label><textarea id="extPromptIn" rows="2" placeholder="例如：把一段三幕冲突写成 100 字以内的分场任务书"></textarea></div>'+
+      '<div class="btnrow" style="margin-bottom:8px"><button type="button" class="pri" id="extSendBtn">发送（无上下文）</button></div>'+
+      '<div class="frow"><label>回复 / 压缩件任务书（可编辑，最多 '+A4_MAX_BRIEF_CHARS+' 字）</label><textarea id="extBriefOut" rows="4" placeholder="AI 回复会出现在这里，也可直接手写压缩件 / 任务书"></textarea></div>'+
+      '<div id="extBriefStat" style="font-size:11px;color:var(--sub);margin:-4px 0 8px">0 / '+A4_MAX_BRIEF_CHARS+' 字</div>'+
+      '<div class="btnrow">'+
+        '<button type="button" id="extCancelBtn">关闭</button>'+
+        '<button type="button" class="pri" id="extBridgeBtn">发送到悬浮窗（压缩件）</button>'+
+      '</div>';
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+
+    const promptIn = box.querySelector('#extPromptIn');
+    const sendBtn = box.querySelector('#extSendBtn');
+    const briefOut = box.querySelector('#extBriefOut');
+    const briefStat = box.querySelector('#extBriefStat');
+    const bridgeBtn = box.querySelector('#extBridgeBtn');
+    let busy = false;
+
+    function closeExt(){ mask.remove(); }
+    box.querySelector('#extCloseX').addEventListener('click', closeExt);
+    box.querySelector('#extCancelBtn').addEventListener('click', closeExt);
+    mask.addEventListener('click', function(e){ if(e.target===mask) closeExt(); });
+
+    function updStat(){
+      const n = (briefOut.value||'').length;
+      briefStat.textContent = n + ' / ' + A4_MAX_BRIEF_CHARS + ' 字' + (n>A4_MAX_BRIEF_CHARS ? '（超出部分将按压缩上限截断）' : '');
+      briefStat.style.color = n>A4_MAX_BRIEF_CHARS ? '#b45309' : 'var(--sub)';
+    }
+    briefOut.addEventListener('input', updStat);
+
+    sendBtn.addEventListener('click', async function(){
+      if(busy) return;
+      const q = (promptIn.value||'').trim();
+      if(!q){ toast('先输入问题或指令'); return; }
+      busy = true;
+      sendBtn.disabled = true;
+      sendBtn.textContent = '生成中…';
+      const reqId = 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+      let streamTxt = '';
+      briefOut.value = '';
+      _aiStreamState[reqId] = {
+        chunks:0, done:false,
+        onChunk:function(_total, delta){
+          streamTxt += String(delta||'');
+          briefOut.value = streamTxt;
+          updStat();
+        }
+      };
+      try{
+        // 硬约束：外部窗口不传 bookId / chapterId / prevSummaries，且显式 external:true
+        const res = await bridgeCall('aiChat', {
+          reqId: reqId,
+          external: true,
+          deepThink: false,
+          prevSummaries: [],
+          messages: [{ role:'user', text:q }]
+        });
+        delete _aiStreamState[reqId];
+        if(res && res.ok){
+          briefOut.value = res.reply || streamTxt || '';
+          updStat();
+          devLog('A4_EXT_DONE', 'ok=1 chars=' + (briefOut.value||'').length);
+        } else {
+          const msg = (res && res.error) ? res.error : '外部窗口请求失败';
+          toast(msg);
+          devLog('A4_EXT_DONE', 'ok=0 kind=' + ((res&&res.errKind)||'err'));
+        }
+      }catch(e){
+        delete _aiStreamState[reqId];
+        toast('外部窗口请求异常');
+      }finally{
+        busy = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = '发送（无上下文）';
+      }
+    });
+
+    bridgeBtn.addEventListener('click', function(){
+      const raw = (briefOut.value||'').trim();
+      if(!raw){ toast('先生成或填写压缩件内容'); return; }
+      const targetBookId = a4FloatState.bookId || S.bookId;
+      if(!targetBookId){ toast('先打开一本书，再注入其悬浮窗'); return; }
+      const packet = a4TruncateBrief(raw);
+      const truncated = raw.length > A4_MAX_BRIEF_CHARS;
+      const targetBook = a4BookById(targetBookId);
+      const targetTitle = targetBook ? (targetBook.title||'未命名') : '未知书';
+      openBridgeConfirmModal(targetBookId, targetTitle, packet, truncated, function(){
+        closeExt();
+      });
+    });
+  }
+
+  function openBridgeConfirmModal(targetBookId, targetTitle, packet, truncated, onInjected){
+    const mask = document.createElement('div');
+    mask.className = 'mask';
+    mask.id = 'extBridgeConfirmMask';
+    mask.style.cssText = 'align-items:center;justify-content:center;padding:16px';
+    const box = document.createElement('div');
+    box.className = 'sheet';
+    box.style.cssText = 'width:100%;max-width:420px;max-height:80vh;display:flex;flex-direction:column;border-radius:16px;padding:14px 16px;overflow:auto';
+    box.innerHTML =
+      '<div class="sh" style="padding:0 0 8px">确认注入任务书到悬浮窗</div>'+
+      '<div style="font-size:12px;color:var(--sub);line-height:1.55;margin-bottom:8px">'+
+        '目标悬浮窗：《' + esc(targetTitle) + '》 · ' + packet.length + ' 字' + (truncated ? '（已按 '+A4_MAX_BRIEF_CHARS+' 字压缩截断）' : '') + '<br>'+
+        '单向桥仅注入压缩件到悬浮窗任务栏，<b>不改写正文</b>，也<b>不向外部回传任何书稿内容</b>。'+
+      '</div>'+
+      '<div class="af-brief" style="max-height:36vh;overflow:auto;margin-bottom:10px">'+esc(packet)+'</div>'+
+      '<div class="btnrow">'+
+        '<button type="button" id="brgCancelBtn">取消</button>'+
+        '<button type="button" class="pri" id="brgOkBtn">确认注入</button>'+
+      '</div>';
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+    box.querySelector('#brgCancelBtn').addEventListener('click', function(){ mask.remove(); });
+    mask.addEventListener('click', function(e){ if(e.target===mask) mask.remove(); });
+    box.querySelector('#brgOkBtn').addEventListener('click', async function(){
+      a4FloatState.taskBrief = packet;
+      a4FloatState.taskBriefAt = Date.now();
+      mask.remove();
+      await openAiFloatWin(targetBookId);
+      devLog('A4_BRIDGE_INJECT', 'chars=' + packet.length + ' trunc=' + (truncated?1:0));
+      toast('已注入压缩任务书到悬浮窗');
+      if(typeof onInjected==='function') onInjected();
     });
   }
 
