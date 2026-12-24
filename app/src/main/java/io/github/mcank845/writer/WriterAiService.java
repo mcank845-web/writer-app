@@ -85,6 +85,11 @@ public final class WriterAiService {
     public static final int MAX_CONFLICT_THREADS = 30;
     public static final int DEFAULT_SUMMARY_COUNT = 5;
     public static final int DEFAULT_SUMMARY_MAX_CHARS = 1500;
+    public static final int MAX_EXTRACT_ITEMS = 30;
+    public static final String EXTRACT_SYSTEM_PROMPT =
+            "你是小说设定抽取助手。请从给出的章节正文里提取值得记录的设定条目候选。\n" +
+            "只输出 JSON：{\"items\":[{\"category\":\"大类名\",\"name\":\"条目名\",\"desc\":\"简短特征说明\",\"quote\":\"原文依据片段\"}]}\n" +
+            "规则：1）category 必须从用户提供的可用大类名称中选；2）只提取文中明确出现的人物/地名/物品/势力/规则设定；3）desc 简洁客观，不编造未出现的信息；4）没有可提取条目就输出 {\"items\":[]}；不要解释、不要 markdown。";
     public static final String SUMMARY_SYSTEM_PROMPT =
             "你是小说章节摘要助手。请把这一章的正文浓缩为一句到一段（80~250字）的客观剧情摘要。\n" +
             "要求：写清关键人物、地点、事件推进与结尾钩子；不要点评、不要加引号标题、不要改写正文，直接输出纯文本摘要。";
@@ -1181,6 +1186,190 @@ public final class WriterAiService {
             try { fail.put("summary", ""); } catch (JSONException ignored) {}
             return fail;
         }
+    }
+
+    /** v2.0.5 A3：AI 自动抽取设定候选（只返回候选 JSON，用户确认前绝不落库）。 */
+    public JSONObject aiExtractItems(JSONObject payload, StreamCallback callback) {
+        long t0 = System.currentTimeMillis();
+        String reqId = payload != null ? payload.optString("reqId", "") : "";
+        String chapterId = payload != null ? payload.optString("chapterId", "") : "";
+        String chapterTitle = payload != null ? payload.optString("chapterTitle", "") : "";
+        String rawText = payload != null ? payload.optString("text", "") : "";
+        JSONArray catsArr = payload != null ? payload.optJSONArray("categories") : null;
+        AiCfg cfg = applyDevOverride(toAiCfg(readCfgObject(), null),
+                payload != null ? payload.optJSONObject("dev") : null);
+
+        StringBuilder catSb = new StringBuilder();
+        if (catsArr != null && catsArr.length() > 0) {
+            for (int i = 0; i < catsArr.length(); i++) {
+                JSONObject c = catsArr.optJSONObject(i);
+                if (c == null) continue;
+                String cname = c.optString("name", "").trim();
+                String cdesc = c.optString("desc", "").replace('\n', ' ').trim();
+                if (cname.isEmpty()) continue;
+                catSb.append("- ").append(cname);
+                if (!cdesc.isEmpty()) catSb.append("（").append(cdesc).append("）");
+                catSb.append('\n');
+            }
+        } else {
+            catSb.append("- 人物\n- 地名\n- 物品\n- 势力\n- 设定\n");
+        }
+        int bodyCap = Math.max(500, cfg.readChapterMaxChars);
+        String body = rawText == null ? "" : rawText.trim();
+        if (body.length() > bodyCap) body = body.substring(0, bodyCap) + "\n…(正文超长，已截断)";
+
+        String userPrompt = "【可用大类】\n" + catSb
+                + "\n【章节】" + (chapterTitle == null ? "未命名" : chapterTitle)
+                + "\n【正文】\n" + body;
+        int promptChars = EXTRACT_SYSTEM_PROMPT.length() + userPrompt.length();
+
+        String key = readKey();
+        if (key.isEmpty()) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_NO_KEY",
+                    "抽取设定未配置 key，已阻止网络请求 chapterId=" + chapterId);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            JSONObject fail = buildFailureResult("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, "接口地址（Base URL）未填写", usage, false);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        }
+        if (cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            JSONObject fail = buildFailureResult("rejected", 400, "未指定模型名", usage, false);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        }
+
+        String replyText = "";
+        try {
+            replyText = providerFor(cfg).chatStream(
+                    cfg, key, EXTRACT_SYSTEM_PROMPT, userPrompt, cfg.maxTokens, true, callback, reqId);
+            JSONArray items = parseAndNormalizeExtractedItems(replyText, MAX_EXTRACT_ITEMS);
+            if (items == null) {
+                writeLastFail(cfg.provider, 200, reqId, System.currentTimeMillis() - t0, "bad-format", "模型返回格式不对", replyText);
+                JSONObject usage = buildAndAppendLedger(
+                        chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "bad-format");
+                JSONObject fail = buildFailureResult("bad-format", 200, "模型返回格式不对", usage, true);
+                try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+                return fail;
+            }
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, true, null);
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("items", items);
+            ok.put("usage", usage);
+            ok.put("error", JSONObject.NULL);
+            return ok;
+        } catch (ProviderException pe) {
+            writeLastFail(cfg.provider, pe.status, reqId, System.currentTimeMillis() - t0, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            JSONObject fail = buildFailureResult(pe.errKind, pe.status, pe.getMessage(), usage, true);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        } catch (SocketTimeoutException te) {
+            String msg = "网络请求超时（offline）";
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(te.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        } catch (IOException ioe) {
+            String msg = "网络异常（offline）：" + ioe.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(ioe.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        } catch (Exception e) {
+            AtomicFileOps.writeCrashLog(logRootDir, e);
+            String msg = "抽取异常（offline）：" + e.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(e.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("items", new JSONArray()); } catch (JSONException ignored) {}
+            return fail;
+        }
+    }
+
+    /** 解析 AI 抽取的设定条目（兼容顶层数组或 {"items":[...]} 对象）。 */
+    static JSONArray parseAndNormalizeExtractedItems(String replyText, int maxItems) {
+        if (replyText == null) return null;
+        String trimmed = replyText.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.startsWith("```")) {
+            int firstNl = trimmed.indexOf('\n');
+            if (firstNl > 0) trimmed = trimmed.substring(firstNl + 1);
+            if (trimmed.endsWith("```")) trimmed = trimmed.substring(0, trimmed.length() - 3);
+            trimmed = trimmed.trim();
+        }
+        JSONArray rawArr = null;
+        if (trimmed.startsWith("[")) {
+            try { rawArr = new JSONArray(trimmed); } catch (Exception ignored) {}
+        }
+        if (rawArr == null) {
+            try {
+                JSONObject obj = new JSONObject(trimmed);
+                rawArr = obj.optJSONArray("items");
+            } catch (Exception e) {
+                int lObj = trimmed.indexOf('{');
+                int rObj = trimmed.lastIndexOf('}');
+                if (lObj >= 0 && rObj > lObj) {
+                    try {
+                        JSONObject obj = new JSONObject(trimmed.substring(lObj, rObj + 1));
+                        rawArr = obj.optJSONArray("items");
+                    } catch (Exception ignored) {}
+                }
+                if (rawArr == null) {
+                    int lArr = trimmed.indexOf('[');
+                    int rArr = trimmed.lastIndexOf(']');
+                    if (lArr >= 0 && rArr > lArr) {
+                        try { rawArr = new JSONArray(trimmed.substring(lArr, rArr + 1)); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        }
+        if (rawArr == null) return null;
+
+        int cap = Math.max(1, Math.min(50, maxItems));
+        JSONArray clean = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < rawArr.length() && clean.length() < cap; i++) {
+            JSONObject it = rawArr.optJSONObject(i);
+            if (it == null) continue;
+            String name = it.optString("name", "").trim();
+            if (name.isEmpty()) continue;
+            String category = it.optString("category", "设定").trim();
+            if (category.isEmpty()) category = "设定";
+            String desc = it.optString("desc", "").trim();
+            String quote = it.optString("quote", "").trim();
+            if (desc.length() > 300) desc = desc.substring(0, 300) + "…";
+            if (quote.length() > 120) quote = quote.substring(0, 120) + "…";
+            String key = category.toLowerCase(Locale.ROOT) + "|" + name.toLowerCase(Locale.ROOT);
+            if (seen.contains(key)) continue;
+            seen.add(key);
+            JSONObject row = new JSONObject();
+            try {
+                row.put("category", category);
+                row.put("name", name);
+                row.put("desc", desc);
+                row.put("quote", quote);
+                clean.put(row);
+            } catch (JSONException ignored) {}
+        }
+        return clean;
     }
 
     private void writeLastFail(

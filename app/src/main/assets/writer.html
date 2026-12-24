@@ -486,6 +486,7 @@
       <div class="catbar" id="catBar"></div>
       <button id="btnCatAdd" class="catchip add" data-cat="__add">＋</button>
       <button id="btnCatSort" class="sortbtn">按书籍</button>
+      <button id="btnMemAiExtract" class="sortbtn" type="button">AI 抽取</button>
     </div>
     <main id="memSetMain"><div class="list" id="catList"></div></main>
     <button class="fab" id="btnItemAdd" aria-label="新增条目">＋</button>
@@ -4641,7 +4642,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.4（20004）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.5（20005）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -6163,6 +6164,7 @@
     if($('#btnThdNewCancel')) $('#btnThdNewCancel').addEventListener('click', closeThreadNew);
     if($('#btnThdNewSave')) $('#btnThdNewSave').addEventListener('click', saveThreadNew);
     if(thdNewMaskEl) thdNewMaskEl.addEventListener('click', function(e){ if(e.target===thdNewMaskEl) closeThreadNew(); });
+    if($('#btnMemAiExtract')) $('#btnMemAiExtract').addEventListener('click', openAiExtractFromMem);
   })();
 
 
@@ -6420,6 +6422,7 @@
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
       { label:'AI 检查设定冲突', fn:function(){ openAiConflictCheck(); }},
       { label:'章节摘要', fn:function(){ openChapterSummaryModal(c.id); }},
+      { label:'AI 抽取设定', fn:function(){ openAiExtractItems(c.id); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
         if(!S.bookId){ toast('先打开一本书'); return; }
@@ -7211,6 +7214,177 @@
       ta.value=''; btnDel.style.display='none';
       hintEl.textContent='已删除该章摘要（正文不受任何影响）。';
       toast('摘要已删除');
+    });
+  }
+
+  // ---------------- v2.0.5 A3：AI 自动抽取设定条目（必须勾选确认后才落库） ----------------
+  function resolveCatKeyByLabel(label){
+    const raw = String(label || '').trim();
+    const low = raw.toLowerCase();
+    for(let i=0;i<(mem.cats||[]).length;i++){
+      const c = mem.cats[i];
+      if(c && (c.key === raw || String(c.key||'').toLowerCase() === low || String(c.name||'').trim() === raw)) return c.key;
+    }
+    const alias = { '人物':'character', '角色':'character', '地名':'place', '地点':'place', '物品':'item', '道具':'item', '势力':'faction', '组织':'faction', '设定':'setting', '世界观':'setting' };
+    if(alias[raw]) return alias[raw];
+    return (mem.cats && mem.cats.length) ? mem.cats[0].key : 'setting';
+  }
+  function isDuplicateMemItem(bookId, catKey, name){
+    const nm = String(name || '').trim().toLowerCase();
+    if(!nm) return false;
+    return (mem.items || []).some(function(it){
+      return it && !it.deletedAt && it.bookId === bookId && it.category === catKey && String(it.name||'').trim().toLowerCase() === nm;
+    });
+  }
+  async function openAiExtractFromMem(){
+    const b = memCurBook();
+    if(!b){ toast('先打开一本书，再抽取该书的设定'); return; }
+    if(S.chId){
+      const curCh = S.chapters[S.chId];
+      if(curCh && curCh.bookId === b.id){ openAiExtractItems(S.chId); return; }
+    }
+    await ensureAllBookShards(b.id);
+    const chs = chaptersOf(b.id);
+    if(!chs.length){ toast('这本书还没有章节'); return; }
+    if(chs.length === 1){ openAiExtractItems(chs[0].id); return; }
+    sheet('选择要抽取设定的章节（《' + b.title + '》）', chs.slice(-20).reverse().map(function(ch){
+      return { label:(ch.title || '未命名'), fn:function(){ openAiExtractItems(ch.id); } };
+    }));
+  }
+  async function openAiExtractItems(chId){
+    const c = S.chapters[chId];
+    if(!c){ toast('先打开一章再抽取'); return; }
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const b = S.books.filter(function(x){ return x && x.id === (c.bookId || S.bookId); })[0];
+    if(!b){ toast('找不到所属书籍'); return; }
+    let body = (S.chId === chId && ed) ? (ed.value || '') : (c.content || '');
+    if(!body && (hasNativeBridge() || window.__WRITER_BRIDGE__)){
+      try{
+        const lr = await bridgeCall('loadChapter', { chapterId:chId });
+        if(lr && lr.ok && lr.chapter && typeof lr.chapter.content === 'string') body = lr.chapter.content;
+      }catch(e){}
+    }
+    if(!String(body || '').trim()){ toast('这章还没有正文，没法抽取'); return; }
+
+    const mask = document.createElement('div'); mask.className = 'mask'; mask.id = 'extractModal';
+    mask.style.alignItems = 'center'; mask.style.padding = '14px';
+    const card = document.createElement('div'); card.className = 'modal-card';
+    card.style.maxWidth = '540px'; card.style.width = '100%';
+    card.innerHTML =
+      '<h3>AI 抽取设定候选 · ' + esc(c.title || '未命名') + '</h3>' +
+      '<p class="hint" id="extStatus" style="margin:0 0 8px">正在调用 AI 分析本章正文（不点「加入」绝不写入设定库）…</p>' +
+      '<div id="extList" style="max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px"></div>' +
+      '<div class="btns" style="flex-direction:row;margin-top:10px">' +
+        '<button id="btnExtAdd" class="pri" disabled>加入选中</button>' +
+        '<button id="btnExtCancel">取消</button>' +
+      '</div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    const stEl = card.querySelector('#extStatus');
+    const listEl = card.querySelector('#extList');
+    const btnAdd = card.querySelector('#btnExtAdd');
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnExtCancel').addEventListener('click', function(){ mask.remove(); });
+
+    let candidates = [];
+    function refreshAddBtn(){
+      const n = listEl.querySelectorAll('input[type="checkbox"]:checked:not(:disabled)').length;
+      btnAdd.textContent = n ? ('加入选中（' + n + ' 条）') : '加入选中';
+      btnAdd.disabled = (n === 0);
+    }
+
+    const reqId = 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+    _aiStreamState[reqId] = {
+      chunks: 0, done: false,
+      onChunk: function(total){ stEl.textContent = '正在流式抽取设定候选（已收 ' + total + ' 字）…'; }
+    };
+    try{
+      devLog('FN', 'aiExtractItems in ch=' + String(chId).slice(0,8));
+      const res = await bridgeCall('aiExtractItems', {
+        reqId: reqId,
+        chapterId: chId,
+        chapterTitle: c.title || '未命名',
+        text: body,
+        categories: (mem.cats || []).map(function(x){ return { key:x.key, name:x.name, desc:x.desc||'' }; }),
+        dev: devCheckPayload()
+      });
+      delete _aiStreamState[reqId];
+      if(!res || !res.ok){
+        stEl.textContent = '抽取失败：' + ((res && res.error) || 'offline');
+        toast((res && res.error) || '抽取失败');
+        return;
+      }
+      const rawItems = Array.isArray(res.items) ? res.items : [];
+      candidates = rawItems.map(function(it){
+        const catKey = resolveCatKeyByLabel(it.category);
+        const dup = isDuplicateMemItem(b.id, catKey, it.name);
+        return { category:catKey, catName:memCatByKey(catKey).name || it.category, name:String(it.name||'').trim(), desc:String(it.desc||'').trim(), quote:String(it.quote||'').trim(), dup:dup };
+      }).filter(function(x){ return !!x.name; });
+      devLog('FN', 'aiExtractItems out count=' + candidates.length);
+      if(!candidates.length){
+        stEl.textContent = '本章没有抽取到新的设定候选（设定库未变动）。';
+        return;
+      }
+      stEl.textContent = '共抽取 ' + candidates.length + ' 条候选；已存在的会自动标「已有」并禁用勾选。请确认后点「加入选中」：';
+      listEl.innerHTML = candidates.map(function(it, i){
+        return '<label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);opacity:' + (it.dup ? '0.62' : '1') + '">' +
+          '<input type="checkbox" data-i="' + i + '"' + (it.dup ? ' disabled' : ' checked') + ' style="margin-top:3px">' +
+          '<div style="flex:1;min-width:0;font-size:13.5px;line-height:1.45">' +
+            '<div><b>' + esc(it.name) + '</b> <span style="font-size:11.5px;color:var(--sub)">[' + esc(it.catName) + ']</span>' +
+              (it.dup ? ' <span style="font-size:11px;color:var(--acc);font-weight:600">已有</span>' : '') +
+            '</div>' +
+            (it.desc ? ('<div style="font-size:12.5px;color:var(--fg);margin-top:2px">' + esc(it.desc) + '</div>') : '') +
+            (it.quote ? ('<div style="font-size:11.5px;color:var(--sub);margin-top:2px">依据：「' + esc(it.quote.slice(0,40)) + '」</div>') : '') +
+          '</div>' +
+        '</label>';
+      }).join('');
+      Array.prototype.forEach.call(listEl.querySelectorAll('input[type="checkbox"]'), function(ck){
+        ck.addEventListener('change', refreshAddBtn);
+      });
+      refreshAddBtn();
+    }catch(e){
+      delete _aiStreamState[reqId];
+      stEl.textContent = '抽取异常：' + ((e && e.message) || 'offline');
+      return;
+    }
+
+    btnAdd.addEventListener('click', async function(){
+      if(guardReadonly()) return;
+      const checked = Array.prototype.slice.call(listEl.querySelectorAll('input[type="checkbox"]:checked:not(:disabled)'));
+      if(!checked.length){ mask.remove(); return; }
+      const added = [];
+      const now = Date.now();
+      for(let k=0;k<checked.length;k++){
+        const idx = parseInt(checked[k].dataset.i, 10);
+        const cand = candidates[idx];
+        if(!cand || cand.dup || isDuplicateMemItem(b.id, cand.category, cand.name)) continue;
+        const row = {
+          id: 'mi_' + uid(),
+          bookId: b.id,
+          bookTitle: b.title || '',
+          category: cand.category,
+          name: cand.name,
+          desc: cand.desc,
+          firstCh: Number(c.seq) || null,
+          origin: cand.quote ? { chapterId: chId, quote: cand.quote } : null,
+          createdAt: now,
+          updatedAt: now
+        };
+        mem.items.push(row);
+        added.push(row);
+      }
+      if(!added.length){ mask.remove(); toast('没有新增条目（均已存在）'); return; }
+      const ok = await memSaveItems();
+      if(!ok){
+        for(let r=0;r<added.length;r++){
+          const pos = mem.items.indexOf(added[r]);
+          if(pos >= 0) mem.items.splice(pos, 1);
+        }
+        return;
+      }
+      mask.remove();
+      toast('已加入 ' + added.length + ' 条设定到《' + b.title + '》');
+      try{ renderMemTabs(); }catch(e){}
     });
   }
 

@@ -918,7 +918,7 @@ public final class MainActivity extends Activity {
                 return;
             }
 
-            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op) || "aiSummarize".equals(op)) {
+            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op) || "aiSummarize".equals(op) || "aiExtractItems".equals(op)) {
                 aiNetExecutor.execute(() -> {
                     String aiReqId = String.valueOf(reqId);
                     try {
@@ -936,6 +936,8 @@ public final class MainActivity extends Activity {
                             res = aiService.aiCheckConflicts(p, (id, delta) -> sendAiChunk(id, delta));
                         } else if ("aiSummarize".equals(op)) {
                             res = aiService.aiSummarize(p, (id, delta) -> sendAiChunk(id, delta));
+                        } else if ("aiExtractItems".equals(op)) {
+                            res = aiService.aiExtractItems(p, (id, delta) -> sendAiChunk(id, delta));
                         } else {
                             res = aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
                         }
@@ -950,6 +952,7 @@ public final class MainActivity extends Activity {
                             err.put("error", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
                             err.put("issues", new JSONArray());
                             err.put("conflicts", new JSONArray());
+                            err.put("items", new JSONArray());
                             err.put("summary", "");
                         } catch (Exception ignored) {
                         }
