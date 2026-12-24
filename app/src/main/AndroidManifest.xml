@@ -11,6 +11,13 @@
     <!-- 2.1 原生 AI 通道（HttpURLConnection 请求模型接口）所需网络权限 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!--
+        入口硬规矩：启动入口固定在 MainActivity，由它自己声明 MAIN / LAUNCHER。
+        不许再用「活动别名」组件承载启动入口。别名的启用状态存在系统里，清单里的定义是另一份，
+        两边不对账：删掉某个别名、或代码误禁用，就会出现"一个入口都不剩"的变砖（v1.3.3 事故）。
+        将来若真要做"换图标"，只能走 ShortcutManager.requestPinShortcut 的桌面快捷方式，
+        让快捷方式当那个可变图标，App 本体图标与入口永远不动。本版不做。
+    -->
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
@@ -23,33 +30,13 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize" />
-
-        <!-- 块一：两套真实图标 activity-alias（默认仅启用 A） -->
-        <activity-alias
-            android:name=".MainActivityAliasA"
-            android:enabled="true"
-            android:exported="true"
             android:icon="@mipmap/ic_writer_a"
             android:label="写作台"
-            android:targetActivity=".MainActivity">
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-
-        <activity-alias
-            android:name=".MainActivityAliasB"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_writer_b"
-            android:label="写作台"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
+        </activity>
     </application>
 </manifest>

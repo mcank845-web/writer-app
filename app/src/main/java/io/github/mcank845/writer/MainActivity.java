@@ -3,7 +3,6 @@ package io.github.mcank845.writer;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -930,19 +929,6 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, readAppLogs());
                             break;
                         }
-                        case "getAppIcon": {
-                            JSONObject out = new JSONObject();
-                            out.put("ok", true);
-                            out.put("icon", getActiveAppIconKey());
-                            sendJsResult(reqId, true, out);
-                            break;
-                        }
-                        case "setAppIcon": {
-                            String key = p.optString("icon", "a").toLowerCase(java.util.Locale.US);
-                            JSONObject out = switchAppIcon(key);
-                            sendJsResult(reqId, true, out);
-                            break;
-                        }
                         default:
                             sendJsResult(reqId, false, "unknown-op:" + op);
                     }
@@ -952,55 +938,6 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-    }
-
-    private String getActiveAppIconKey() {
-        PackageManager pm = getPackageManager();
-        String pkg = getPackageName();
-        int b = pm.getComponentEnabledSetting(new ComponentName(pkg, pkg + ".MainActivityAliasB"));
-        if (b == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return "b";
-        return "a";
-    }
-
-    private JSONObject switchAppIcon(String key) {
-        String target = "b".equals(key) ? "b" : "a";
-        JSONObject out = new JSONObject();
-        try {
-            PackageManager pm = getPackageManager();
-            String pkg = getPackageName();
-            String[] aliases = {
-                    pkg + ".MainActivityAliasA",
-                    pkg + ".MainActivityAliasB"
-            };
-            int targetIdx = "b".equals(target) ? 1 : 0;
-            // 先启用目标 alias 再禁用另一个，避免桌面瞬间无任何 LAUNCHER 入口；不重启 App
-            pm.setComponentEnabledSetting(
-                    new ComponentName(pkg, aliases[targetIdx]),
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-            );
-            int otherIdx = 1 - targetIdx;
-            pm.setComponentEnabledSetting(
-                    new ComponentName(pkg, aliases[otherIdx]),
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-            );
-            runOnUiThread(() -> Toast.makeText(
-                    MainActivity.this,
-                    "已切换图标，桌面可能需要几秒刷新",
-                    Toast.LENGTH_SHORT
-            ).show());
-            out.put("ok", true);
-            out.put("icon", target);
-        } catch (Exception e) {
-            AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), e);
-            try {
-                out.put("ok", false);
-                out.put("error", e.getMessage());
-            } catch (Exception ignored) {
-            }
-        }
-        return out;
     }
 
     private JSONObject readAppLogs() {

@@ -167,13 +167,6 @@
   .set-row{display:flex;align-items:center;gap:10px;padding:11px 12px;border-bottom:1px solid var(--bd);font-size:14px}
   .set-row:last-child{border-bottom:none}
   .set-row>label{width:5.4em;color:var(--sub);flex:none;font-size:13.5px}
-  .icon-opts{display:flex;gap:10px;flex:1}
-  .icon-opt{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 4px;
-    border:1px solid var(--bd);border-radius:10px;cursor:pointer;font-size:11.5px;color:var(--sub)}
-  .icon-opt.on{border-color:var(--acc);color:var(--fg);background:rgba(166,124,82,.1);font-weight:600}
-  .icon-swatch{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
-    box-shadow:0 1px 4px rgba(0,0,0,.16)}
-  .icon-swatch i{width:16px;height:16px;border-radius:4px;display:block}
   .prov-pills{display:flex;flex-wrap:wrap;gap:6px;flex:1}
   .prov-pill{padding:5px 9px;font-size:12px;border-radius:8px;border:1px solid var(--bd);color:var(--sub);background:transparent}
   .prov-pill.on{border-color:var(--acc);color:var(--fg);background:rgba(166,124,82,.14);font-weight:600}
@@ -181,7 +174,9 @@
   .chat-msgs{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
     padding:12px var(--pad-r) 14px var(--pad-l);display:flex;flex-direction:column;gap:12px}
   .chat-empty{margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--fg);font-size:15px}
-  .chat-empty img{width:68px;height:68px;border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.14)}
+  .chat-empty-badge{width:68px;height:68px;border-radius:16px;background:#FDDFB9;color:#A67C52;
+    display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:600;
+    box-shadow:0 4px 14px rgba(0,0,0,.14)}
   .chat-msg{display:flex;flex-direction:column;max-width:86%}
   .chat-msg.user{align-self:flex-end;align-items:flex-end}
   .chat-msg.ai{align-self:flex-start;align-items:flex-start}
@@ -332,7 +327,7 @@
   };
   let _reqSeq = 1;
   const _pendingReqs = {};
-  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiChats:{}, aiLastFail:null, appIcon:'a' };
+  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiChats:{}, aiLastFail:null };
   const _aiStreamState = {};
 
   window.__aiChunk = function(reqId, delta){
@@ -617,14 +612,6 @@
     }
     if(op==='readLogs'){
       return Promise.resolve({ ok:true, files:[] });
-    }
-    if(op==='getAppIcon'){
-      return Promise.resolve({ ok:true, icon:_memFallback.appIcon || 'a' });
-    }
-    if(op==='setAppIcon'){
-      const k = (p && (p.icon==='b'||p.icon==='c')) ? p.icon : 'a';
-      _memFallback.appIcon = k;
-      return Promise.resolve({ ok:true, icon:k });
     }
     if(op==='aiCheck'){
       if(!_memFallback.aiCfg.hasKey){
@@ -2772,12 +2759,10 @@
   async function openSettingsPage(){
     if(!setBodyEl) return;
     show(vSet);
-    let aiCfg = null, led = null, iconRes = null;
+    let aiCfg = null, led = null;
     try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
     try{ led = await bridgeCall('aiLedger', { limit: 15 }); }catch(e){}
-    try{ iconRes = await bridgeCall('getAppIcon', {}); }catch(e){}
     aiCfg = aiCfg || { hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
-    const activeIcon = (iconRes && iconRes.icon) ? iconRes.icon : 'a';
     let curProvider = aiCfg.provider || inferProviderByUrl(aiCfg.baseUrl);
     if(!AI_PROVIDERS[curProvider]) curProvider = 'custom';
     let curProtocol = aiCfg.protocol || AI_PROVIDERS[curProvider].protocol;
@@ -2837,10 +2822,7 @@
         '<div class="set-row"><label>字体</label><select id="pFf">'+
           '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
         '</select></div>'+
-        '<div class="set-row"><label>应用图标</label><div class="icon-opts" id="setIconOpts">'+
-          '<div class="icon-opt'+(activeIcon==='a'?' on':'')+'" data-icon="a"><img src="ic_preview_a.png" width="40" height="40" style="border-radius:10px"><span>默认 A'+(activeIcon==='a'?' ✓':'')+'</span></div>'+
-          '<div class="icon-opt'+(activeIcon==='b'?' on':'')+'" data-icon="b"><img src="ic_preview_b.png" width="40" height="40" style="border-radius:10px"><span>图标 B'+(activeIcon==='b'?' ✓':'')+'</span></div>'+
-        '</div></div>'+
+        '<div class="set-row"><span id="setIconNote" style="flex:1;color:var(--sub);font-size:13.5px">应用图标：当前为图标 A（不可切换）</span></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">数据</div><div class="set-card">'+
@@ -2851,7 +2833,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.3（10303）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.4（10304）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>';
 
@@ -3075,25 +3057,6 @@
     lh.addEventListener('input',function(){ S.cfg.lh=(+this.value)/10; setBodyEl.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1); applyCfg(); saveCfg(); });
     mw.addEventListener('input',function(){ S.cfg.mw=+this.value; setBodyEl.querySelector('#pMwv').textContent=this.value; applyCfg(); saveCfg(); });
     ffsl.addEventListener('change',function(){ S.cfg.font=this.value; applyCfg(); saveCfg(); });
-
-    // 应用图标切换（A / B 两套真实图标）
-    const iconNames = { a:'默认 A', b:'图标 B' };
-    Array.prototype.forEach.call(setBodyEl.querySelectorAll('.icon-opt'), function(opt){
-      opt.addEventListener('click', async function(){
-        const target = opt.dataset.icon;
-        const r = await bridgeCall('setAppIcon', { icon: target });
-        if(r && r.ok){
-          Array.prototype.forEach.call(setBodyEl.querySelectorAll('.icon-opt'), function(el){
-            const k = el.dataset.icon;
-            const on = (k === target);
-            el.classList.toggle('on', on);
-            const sp = el.querySelectorAll('span')[0];
-            if(sp) sp.textContent = iconNames[k] + (on ? ' ✓' : '');
-          });
-          toast('已切换图标，桌面可能需要几秒刷新');
-        }
-      });
-    });
 
     // 绑定数据组
     setBodyEl.querySelector('#setWsReauth').addEventListener('click', async function(){
@@ -3364,7 +3327,7 @@
     if(!msgs.length && !chatState.sending){
       chatMsgsEl.innerHTML =
         '<div class="chat-empty">'+
-          '<img src="ic_preview_a.png" alt="写作台">'+
+          '<div class="chat-empty-badge">写</div>'+
           '<div>嗨！今天想聊些什么？</div>'+
         '</div>';
       return;
