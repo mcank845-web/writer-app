@@ -3,6 +3,9 @@ package io.github.mcank845.writer;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
@@ -72,6 +75,8 @@ public final class MainActivity extends Activity {
     private final ExecutorService aiNetExecutor = Executors.newSingleThreadExecutor();
     private WriterFileStore store;
     private WriterAiService aiService;
+    private DevDebugServer devDebugServer;
+    private final long appStartMs = System.currentTimeMillis();
     private WebView webView;
     private TextView splashOverlay;
 
@@ -100,6 +105,37 @@ public final class MainActivity extends Activity {
         currentOrientation = getResources().getConfiguration().orientation;
         store = new WriterFileStore(dataRoot);
         aiService = new WriterAiService(getFilesDir(), dataRoot);
+        // v2.0.7 开发者版：本地调试服务默认关闭，仅在用户于设置页手动开启后才监听 127.0.0.1:17890
+        String verName = "2.0.7";
+        int verCode = 20007;
+        try {
+            PackageInfo self = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (self.versionName != null) verName = self.versionName;
+            verCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? (int) self.getLongVersionCode()
+                    : self.versionCode;
+        } catch (Throwable ignored) {
+        }
+        devDebugServer = new DevDebugServer(
+                dataRoot,
+                getPackageName(),
+                verName,
+                verCode,
+                appStartMs,
+                (execId, cmd, argsJson) -> {
+                    final String script = "window.__devExec && window.__devExec("
+                            + jsQuote(execId) + ","
+                            + jsQuote(cmd) + ","
+                            + jsQuote(argsJson == null ? "{}" : argsJson) + ")";
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript(script, null);
+                        } else if (devDebugServer != null) {
+                            devDebugServer.completeExec(execId, "{\"ok\":false,\"err\":\"webview destroyed\"}");
+                        }
+                    });
+                }
+        );
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -356,6 +392,11 @@ public final class MainActivity extends Activity {
         try {
             AtomicFileOps.flushWarnLogSync(new File(getFilesDir(), "writer_data"));
         } catch (Throwable ignored) {
+        }
+        // v2.0.7：退出/销毁时关闭调试服务并立即作废 Token
+        if (devDebugServer != null) {
+            try { devDebugServer.stop(); } catch (Throwable ignored) {}
+            devDebugServer = null;
         }
         if (webView != null) {
             webView.removeJavascriptInterface("WriterNative");
@@ -825,6 +866,13 @@ public final class MainActivity extends Activity {
     }
 
     private final class WriterJsBridge {
+        @JavascriptInterface
+        public void devExecResult(String execId, String resultJson) {
+            if (devDebugServer != null) {
+                devDebugServer.completeExec(execId, resultJson);
+            }
+        }
+
         @JavascriptInterface
         public void postMessage(int reqId, String op, String jsonPayload) {
             if ("pickWorkspaceDir".equals(op)) {
@@ -1382,16 +1430,61 @@ public final class MainActivity extends Activity {
                         }
                         case "logEvent": {
                             // v2.0.1-developer：前端埋点统一入口（JS 侧已按红线裁好，只带结构性信息）
+                            String level = p.optString("level", "");
                             String tag = p.optString("tag", "EV");
                             String line = p.optString("line", "");
                             AtomicFileOps.writeWarnLog(
                                     new File(getFilesDir(), "writer_data"),
+                                    level,
                                     tag,
                                     line
                             );
                             JSONObject ok = new JSONObject();
                             ok.put("ok", true);
                             sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "debugStatus": {
+                            JSONObject st = devDebugServer != null
+                                    ? devDebugServer.getStatus()
+                                    : new JSONObject().put("ok", false).put("running", false).put("error", "unavailable");
+                            sendJsResult(reqId, true, st);
+                            break;
+                        }
+                        case "debugStart": {
+                            JSONObject st = devDebugServer != null
+                                    ? devDebugServer.start()
+                                    : new JSONObject().put("ok", false).put("running", false).put("error", "unavailable");
+                            sendJsResult(reqId, true, st);
+                            break;
+                        }
+                        case "debugStop": {
+                            JSONObject st = devDebugServer != null
+                                    ? devDebugServer.stop()
+                                    : new JSONObject().put("ok", true).put("running", false);
+                            sendJsResult(reqId, true, st);
+                            break;
+                        }
+                        case "debugCopyToken": {
+                            String tok = devDebugServer != null ? devDebugServer.getActiveTokenForClipboard() : null;
+                            JSONObject res = new JSONObject();
+                            if (tok == null || tok.isEmpty()) {
+                                res.put("ok", false);
+                                res.put("err", "service not running");
+                            } else {
+                                final String tokenToCopy = tok;
+                                runOnUiThread(() -> {
+                                    try {
+                                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                        if (cm != null) {
+                                            cm.setPrimaryClip(ClipData.newPlainText("writer-debug-token", tokenToCopy));
+                                        }
+                                    } catch (Throwable ignored) {}
+                                });
+                                // 安全红线：仅返回成功标记，不把完整 Token 回传进日志/JS
+                                res.put("ok", true);
+                            }
+                            sendJsResult(reqId, true, res);
                             break;
                         }
                         case "saveLogs": {

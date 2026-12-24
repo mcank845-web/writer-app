@@ -239,6 +239,8 @@ public final class AtomicFileOps {
     private static final int WARN_FLUSH_BATCH_LINES = 32;
     private static final long WARN_FLUSH_INTERVAL_MS = 1500L;
     private static final int WARN_LINE_MAX_CHARS = 2000;
+    private static final int DEV_RING_CAPACITY = 2000;
+    private static final int DEV_LOGS_MAX_BYTES = 64 * 1024;
 
     private static FileOutputStream warnStream;
     private static File warnStreamFile;
@@ -248,6 +250,77 @@ public final class AtomicFileOps {
     private static long warnLastFlushMs = 0L;
     private static File warnRootDir;
     private static boolean warnFlusherStarted = false;
+
+    // v2.0.7：结构化 JSONL 事件日志（logs/dev-events.jsonl，4MB × 16 轮换 + 内存环形缓冲供 /logs?since= 增量查询）
+    public static final class DevLogEntry {
+        public final long seq;
+        public final long ts;
+        public final String level;
+        public final String tag;
+        public final String msg;
+        public final String jsonLine;
+
+        DevLogEntry(long seq, long ts, String level, String tag, String msg, String jsonLine) {
+            this.seq = seq;
+            this.ts = ts;
+            this.level = level;
+            this.tag = tag;
+            this.msg = msg;
+            this.jsonLine = jsonLine;
+        }
+    }
+
+    private static final DevLogEntry[] devRing = new DevLogEntry[DEV_RING_CAPACITY];
+    private static int devRingHead = 0;
+    private static int devRingSize = 0;
+    private static long devSeqCounter = 0L;
+    private static volatile String devLastError = "";
+    private static FileOutputStream devJsonlStream;
+    private static File devJsonlFile;
+    private static File devJsonlRoot;
+    private static final StringBuilder devJsonlPending = new StringBuilder();
+    private static int devJsonlPendingLines = 0;
+
+    private static String jsonEscape(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"': sb.append("\\\""); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        String hex = Integer.toHexString(c);
+                        sb.append("\\u0000", 0, 6 - hex.length()).append(hex);
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String inferLogLevel(String tag) {
+        if (tag == null) return "I";
+        String u = tag.toUpperCase(Locale.US);
+        if (u.contains("JSERR") || u.contains("JSREJ") || u.contains("CRASH") || u.endsWith("ERR")) return "E";
+        if (u.contains("WARN") || u.contains("FAIL") || u.contains("NO_KEY") || u.contains("TOO_LARGE")) return "W";
+        return "I";
+    }
+
+    private static String normalizeLevel(String raw, String tag) {
+        if (raw == null || raw.trim().isEmpty()) return inferLogLevel(tag);
+        String u = raw.trim().toUpperCase(Locale.US);
+        if (u.startsWith("E")) return "E";
+        if (u.startsWith("W")) return "W";
+        return "I";
+    }
 
     /** 把一条日志拼成单行，去掉换行与超长内容（日志只留诊断信息，绝不留正文）。 */
     private static String sanitizeLogLine(String msg) {
@@ -379,40 +452,199 @@ public final class AtomicFileOps {
         }
     }
 
+    private static void closeDevJsonlStreamLocked() {
+        if (devJsonlStream != null) {
+            try { devJsonlStream.close(); } catch (Throwable ignored) {}
+            devJsonlStream = null;
+            devJsonlFile = null;
+        }
+    }
+
+    private static void maybeRotateDevJsonlLocked(File logsDir) {
+        try {
+            if (devJsonlFile == null || !devJsonlFile.exists()) return;
+            if (devJsonlFile.length() < WARN_LOG_MAX_BYTES) return;
+            closeDevJsonlStreamLocked();
+            File oldest = new File(logsDir, "dev-events." + WARN_LOG_MAX_ARCHIVES + ".jsonl");
+            if (oldest.exists()) oldest.delete();
+            for (int i = WARN_LOG_MAX_ARCHIVES - 1; i >= 1; i--) {
+                File from = new File(logsDir, "dev-events." + i + ".jsonl");
+                File to = new File(logsDir, "dev-events." + (i + 1) + ".jsonl");
+                if (!from.exists()) continue;
+                if (to.exists()) to.delete();
+                from.renameTo(to);
+            }
+            File cur = new File(logsDir, "dev-events.jsonl");
+            if (cur.exists()) cur.renameTo(new File(logsDir, "dev-events.1.jsonl"));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void flushDevJsonlLocked(boolean sync) {
+        if (devJsonlPendingLines <= 0 || devJsonlPending.length() == 0) return;
+        File rootDir = warnRootDir;
+        if (rootDir == null) {
+            devJsonlPending.setLength(0);
+            devJsonlPendingLines = 0;
+            return;
+        }
+        try {
+            File logsDir = new File(rootDir, "logs");
+            File jsonlFile = new File(logsDir, "dev-events.jsonl");
+            if (devJsonlStream == null || devJsonlFile == null || !devJsonlFile.exists()
+                    || (devJsonlRoot != null && !devJsonlRoot.equals(rootDir))) {
+                closeDevJsonlStreamLocked();
+                ensureDir(logsDir);
+                devJsonlStream = new FileOutputStream(jsonlFile, true);
+                devJsonlFile = jsonlFile;
+                devJsonlRoot = rootDir;
+            }
+            String batch = devJsonlPending.toString();
+            devJsonlPending.setLength(0);
+            devJsonlPendingLines = 0;
+            devJsonlStream.write(batch.getBytes(StandardCharsets.UTF_8));
+            devJsonlStream.flush();
+            if (sync) {
+                try { devJsonlStream.getFD().sync(); } catch (Throwable ignored) {}
+            }
+            maybeRotateDevJsonlLocked(logsDir);
+        } catch (Throwable t) {
+            devJsonlPending.setLength(0);
+            devJsonlPendingLines = 0;
+            closeDevJsonlStreamLocked();
+        }
+    }
+
     /** 普通 flush（不 fsync）：查看日志 / 下载日志前调一次，保证看到最新行。 */
     public static synchronized void flushWarnLog(File rootDir) {
         if (rootDir != null) warnRootDir = rootDir;
         flushWarnLogLocked(false);
+        flushDevJsonlLocked(false);
     }
 
     /** 强 flush（含 fsync）：切后台 / 退出时调一次，保证不丢最后几行。 */
     public static synchronized void flushWarnLogSync(File rootDir) {
         if (rootDir != null) warnRootDir = rootDir;
         flushWarnLogLocked(true);
+        flushDevJsonlLocked(true);
     }
 
-    /** 记录警告/诊断日志到 logs/store-warn.log（追加写 + 批量 flush + 4MB 轮换）。 */
+    /** 记录警告/诊断日志到 logs/store-warn.log 与 logs/dev-events.jsonl（追加写 + 批量 flush + 4MB × 16 轮换）。 */
     public static void writeWarnLog(File rootDir, String tag, String msg) {
+        writeWarnLog(rootDir, null, tag, msg);
+    }
+
+    public static void writeWarnLog(File rootDir, String rawLevel, String tag, String msg) {
         try {
             File logsDir = new File(rootDir, "logs");
             ensureDir(logsDir);
+            String cleanTag = tag == null ? "?" : sanitizeLogLine(tag);
+            if (cleanTag.length() > 32) cleanTag = cleanTag.substring(0, 32);
+            String cleanMsg = sanitizeLogLine(msg);
+            String level = normalizeLevel(rawLevel, cleanTag);
+            long ts = System.currentTimeMillis();
             // v1.4.20 H3（以 1.4.20 为准）：JS 侧自带完整时间戳，Java 不再重复加日期前缀
-            String line = "[" + (tag == null ? "?" : tag) + "] " + sanitizeLogLine(msg) + "\n";
+            String line = "[" + cleanTag + "] " + cleanMsg + "\n";
             synchronized (AtomicFileOps.class) {
                 warnRootDir = rootDir;
                 startWarnFlusherIfNeeded();
+
+                long seq = ++devSeqCounter;
+                String jsonLine = "{\"seq\":" + seq
+                        + ",\"ts\":" + ts
+                        + ",\"level\":\"" + level
+                        + "\",\"tag\":\"" + jsonEscape(cleanTag)
+                        + "\",\"msg\":\"" + jsonEscape(cleanMsg) + "\"}";
+                DevLogEntry entry = new DevLogEntry(seq, ts, level, cleanTag, cleanMsg, jsonLine);
+                int idx = (devRingHead + devRingSize) % DEV_RING_CAPACITY;
+                if (devRingSize < DEV_RING_CAPACITY) {
+                    devRing[idx] = entry;
+                    devRingSize++;
+                } else {
+                    devRing[devRingHead] = entry;
+                    devRingHead = (devRingHead + 1) % DEV_RING_CAPACITY;
+                }
+                if ("E".equals(level)) {
+                    devLastError = cleanTag + ": " + (cleanMsg.length() > 240 ? cleanMsg.substring(0, 240) : cleanMsg);
+                }
+
                 warnPending.append(line);
                 warnPendingLines++;
-                long now = System.currentTimeMillis();
-                // 首批（warnLastFlushMs==0）立即落盘，方便「查看日志」马上能看到最新行
+                devJsonlPending.append(jsonLine).append('\n');
+                devJsonlPendingLines++;
                 if (warnLastFlushMs == 0L
                         || warnPendingLines >= WARN_FLUSH_BATCH_LINES
-                        || (now - warnLastFlushMs) >= WARN_FLUSH_INTERVAL_MS) {
+                        || (ts - warnLastFlushMs) >= WARN_FLUSH_INTERVAL_MS) {
                     flushWarnLogLocked(false);
+                    flushDevJsonlLocked(false);
                 }
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    public static synchronized long getCurrentLogSeq() {
+        return devSeqCounter;
+    }
+
+    public static String getLastError() {
+        return devLastError == null ? "" : devLastError;
+    }
+
+    public static long getTotalLogBytes(File rootDir) {
+        long total = 0L;
+        try {
+            File logsDir = new File(rootDir, "logs");
+            if (!logsDir.exists() || !logsDir.isDirectory()) return 0L;
+            File[] files = logsDir.listFiles();
+            if (files == null) return 0L;
+            for (File f : files) {
+                if (f != null && f.isFile()) total += f.length();
+            }
+        } catch (Throwable ignored) {
+        }
+        return total;
+    }
+
+    /** 增量查询结构化 JSONL 日志（供本地调试服务 GET /logs?since=&limit=&level=&tag=），响应严格 ≤ 64KB。 */
+    public static String queryDevLogsJson(long since, int limit, String levelFilter, String tagFilter) {
+        int effLimit = limit <= 0 ? 100 : Math.min(limit, 500);
+        String lvF = (levelFilter == null || levelFilter.trim().isEmpty()) ? null : levelFilter.trim().toUpperCase(Locale.US);
+        String tgF = (tagFilter == null || tagFilter.trim().isEmpty()) ? null : tagFilter.trim().toUpperCase(Locale.US);
+        StringBuilder linesSb = new StringBuilder(4096);
+        long nextSeq;
+        boolean truncated = false;
+        int count = 0;
+        synchronized (AtomicFileOps.class) {
+            nextSeq = devSeqCounter;
+            int approxBytes = 64;
+            for (int i = 0; i < devRingSize; i++) {
+                DevLogEntry e = devRing[(devRingHead + i) % DEV_RING_CAPACITY];
+                if (e == null || e.seq <= since) continue;
+                if (lvF != null && !e.level.equalsIgnoreCase(lvF) && !("ERR".equals(lvF) && "E".equals(e.level))) continue;
+                if (tgF != null && !e.tag.toUpperCase(Locale.US).contains(tgF)) continue;
+                if (count >= effLimit) {
+                    nextSeq = e.seq - 1;
+                    truncated = true;
+                    break;
+                }
+                int lineBytes = e.jsonLine.getBytes(StandardCharsets.UTF_8).length + 2;
+                if (count > 0 && approxBytes + lineBytes > DEV_LOGS_MAX_BYTES) {
+                    nextSeq = e.seq - 1;
+                    truncated = true;
+                    break;
+                }
+                if (count > 0) linesSb.append(',');
+                linesSb.append(e.jsonLine);
+                approxBytes += lineBytes;
+                count++;
+                nextSeq = e.seq;
+            }
+        }
+        return "{\"ok\":true,\"next\":" + nextSeq
+                + ",\"count\":" + count
+                + ",\"truncated\":" + (truncated ? "true" : "false")
+                + ",\"lines\":[" + linesSb + "]}";
     }
 
     /** 将 src 原子复制到 dst（不写 dst.bak，专门用于维护 index.json.safe 等安全副本）。 */
