@@ -1,0 +1,626 @@
+package io.github.mcank845.writer;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 写作台 Android WebView 壳（包名固定 io.github.mcank845.writer）。
+ * 负责：
+ * - 平台适配（关闭 force-dark、edge-to-edge/IME 内边距、单层返回键分发、原生横屏锁定、冷启动占位）
+ * - 进程内串行文件存储队列（index.json + chapters/<id>.json + 原子写）
+ * - SAF 持久化工作区与每日自动备份（_备份/写作台-YYYYMMDD.json）
+ */
+public final class MainActivity extends Activity {
+
+    private static final int REQ_FILE_CHOOSER = 1001;
+    private static final int REQ_PICK_WORKSPACE = 1002;
+    private static final int REQ_LEGACY_WRITE_PERM = 1003;
+
+    private final ExecutorService serialIo = Executors.newSingleThreadExecutor();
+    private WriterFileStore store;
+    private WebView webView;
+    private TextView splashOverlay;
+
+    private ValueCallback<Uri[]> pendingFileChooserCb;
+    private int pendingTreeReqId = -1;
+    private int pendingDownloadReqId = -1;
+    private JSONObject pendingDownloadPayload;
+    private long lastBackPressMs = 0L;
+    private String lastCrashSummary;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        final File dataRoot = new File(getFilesDir(), "writer_data");
+        Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            AtomicFileOps.writeCrashLog(dataRoot, throwable);
+            if (prevHandler != null) prevHandler.uncaughtException(thread, throwable);
+        });
+
+        lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
+        store = new WriterFileStore(dataRoot);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#F5ECD9"));
+        applySystemAndImeInsets(root);
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#F5ECD9"));
+        configureWebSettings(webView.getSettings());
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                // 只允许本地资源页面；不放行外部在线跳转
+                Uri u = request.getUrl();
+                return u == null || !"file".equalsIgnoreCase(u.getScheme());
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                hideSplash();
+            }
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams
+            ) {
+                if (pendingFileChooserCb != null) {
+                    pendingFileChooserCb.onReceiveValue(null);
+                }
+                pendingFileChooserCb = filePathCallback;
+                try {
+                    Intent intent = fileChooserParams.createIntent();
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    pendingFileChooserCb = null;
+                    return false;
+                }
+            }
+        });
+
+        webView.addJavascriptInterface(new WriterJsBridge(), "WriterNative");
+
+        root.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        splashOverlay = new TextView(this);
+        splashOverlay.setText("写作台");
+        splashOverlay.setTextSize(18f);
+        splashOverlay.setTextColor(Color.parseColor("#8A7F6D"));
+        splashOverlay.setBackgroundColor(Color.parseColor("#F5ECD9"));
+        splashOverlay.setGravity(Gravity.CENTER);
+        root.addView(splashOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        setContentView(root);
+        webView.loadUrl("file:///android_asset/writer.html");
+    }
+
+    private void hideSplash() {
+        if (splashOverlay != null && splashOverlay.getVisibility() == View.VISIBLE) {
+            splashOverlay.postDelayed(() -> {
+                if (splashOverlay != null) splashOverlay.setVisibility(View.GONE);
+            }, 60);
+        }
+    }
+
+    private void applySystemAndImeInsets(View root) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.ime()
+                                | WindowInsets.Type.displayCutout()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        } else {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                v.setPadding(
+                        insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom()
+                );
+                return insets.consumeSystemWindowInsets();
+            });
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressWarnings("deprecation")
+    private void configureWebSettings(WebSettings ws) {
+        ws.setJavaScriptEnabled(true);
+        // 红线：关闭全部浏览器持久化存储，仅留进程内文件桥一份真相
+        ws.setDomStorageEnabled(false);
+        ws.setDatabaseEnabled(false);
+        ws.setAllowFileAccess(true);
+        ws.setAllowContentAccess(true);
+        ws.setSupportZoom(false);
+        ws.setBuiltInZoomControls(false);
+        ws.setDisplayZoomControls(false);
+        ws.setTextZoom(100);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ws.setAlgorithmicDarkeningAllowed(false);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ws.setForceDark(WebSettings.FORCE_DARK_OFF);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript("window.__writerCanGoBack && window.__writerCanGoBack()", value -> {
+            if ("true".equals(value)) {
+                webView.evaluateJavascript("window.__writerGoBack && window.__writerGoBack()", null);
+            } else {
+                long now = System.currentTimeMillis();
+                if (now - lastBackPressMs < 2000L) {
+                    finish();
+                } else {
+                    lastBackPressMs = now;
+                    Toast.makeText(this, "再按一次退出写作台", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.evaluateJavascript("window.__writerFlushOnPause && window.__writerFlushOnPause()", null);
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (webView != null) {
+            webView.removeJavascriptInterface("WriterNative");
+            webView.destroy();
+        }
+        serialIo.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == REQ_FILE_CHOOSER) {
+            if (pendingFileChooserCb != null) {
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    if (data.getClipData() != null) {
+                        int count = data.getClipData().getItemCount();
+                        results = new Uri[count];
+                        for (int i = 0; i < count; i++) {
+                            results[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    } else if (data.getData() != null) {
+                        results = new Uri[]{data.getData()};
+                    }
+                }
+                pendingFileChooserCb.onReceiveValue(results);
+                pendingFileChooserCb = null;
+            }
+            return;
+        }
+
+        if (requestCode == REQ_PICK_WORKSPACE) {
+            int reqId = pendingTreeReqId;
+            pendingTreeReqId = -1;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri treeUri = data.getData();
+                serialIo.execute(() -> {
+                    JSONObject res = SafWorkspaceHelper.saveTreePermissionResult(MainActivity.this, treeUri);
+                    if (reqId >= 0) sendJsResult(reqId, true, res);
+                });
+            } else {
+                JSONObject res = new JSONObject();
+                try {
+                    res.put("connected", SafWorkspaceHelper.isConnected(this));
+                    res.put("label", SafWorkspaceHelper.getTreeLabel(this));
+                } catch (Exception ignored) {
+                }
+                if (reqId >= 0) sendJsResult(reqId, true, res);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LEGACY_WRITE_PERM) {
+            int reqId = pendingDownloadReqId;
+            JSONObject payload = pendingDownloadPayload;
+            pendingDownloadReqId = -1;
+            pendingDownloadPayload = null;
+            if (reqId < 0 || payload == null) return;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                serialIo.execute(() -> {
+                    byte[] bytes = Base64.decode(payload.optString("base64", ""), Base64.DEFAULT);
+                    JSONObject res = SafWorkspaceHelper.exportToDownloads(
+                            MainActivity.this,
+                            payload.optString("name", "export.txt"),
+                            payload.optString("mime", "text/plain"),
+                            bytes
+                    );
+                    sendJsResult(reqId, true, res);
+                });
+            } else {
+                JSONObject res = new JSONObject();
+                try {
+                    res.put("ok", false);
+                    res.put("msg", "未授予存储权限，无法保存到 Download");
+                } catch (Exception ignored) {
+                }
+                sendJsResult(reqId, true, res);
+            }
+        }
+    }
+
+    private void sendJsResult(int reqId, boolean ok, Object payload) {
+        if (webView == null) return;
+        final String jsArg;
+        if (payload == null) {
+            jsArg = "null";
+        } else if (payload instanceof JSONObject || payload instanceof JSONArray) {
+            jsArg = payload.toString();
+        } else {
+            jsArg = JSONObject.quote(String.valueOf(payload));
+        }
+        final String script = "window.__writerCb && window.__writerCb(" + reqId + "," + ok + "," + jsArg + ")";
+        webView.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyFullscreenFlags(boolean fullscreen) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                if (fullscreen) {
+                    ctrl.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                }
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            if (fullscreen) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                );
+            } else {
+                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            }
+        }
+    }
+
+    private final class WriterJsBridge {
+        @JavascriptInterface
+        public void postMessage(int reqId, String op, String jsonPayload) {
+            if ("pickWorkspaceDir".equals(op)) {
+                runOnUiThread(() -> {
+                    pendingTreeReqId = reqId;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        intent.addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        );
+                        startActivityForResult(intent, REQ_PICK_WORKSPACE);
+                    } catch (Exception e) {
+                        pendingTreeReqId = -1;
+                        sendJsResult(reqId, false, "无法打开系统目录选择器");
+                    }
+                });
+                return;
+            }
+
+            if ("setLandscape".equals(op)) {
+                runOnUiThread(() -> {
+                    try {
+                        JSONObject p = new JSONObject(jsonPayload);
+                        boolean landscape = p.optBoolean("landscape", false);
+                        setRequestedOrientation(landscape
+                                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                        applyFullscreenFlags(landscape);
+                        if (webView != null) {
+                            webView.postDelayed(() -> {
+                                View decor = getWindow().getDecorView();
+                                decor.requestApplyInsets();
+                                if (webView != null) webView.requestLayout();
+                            }, 120);
+                        }
+                        JSONObject ok = new JSONObject();
+                        ok.put("ok", true);
+                        sendJsResult(reqId, true, ok);
+                    } catch (Exception e) {
+                        sendJsResult(reqId, false, e.getMessage());
+                    }
+                });
+                return;
+            }
+
+            if ("setFullscreen".equals(op)) {
+                runOnUiThread(() -> {
+                    try {
+                        JSONObject p = new JSONObject(jsonPayload);
+                        applyFullscreenFlags(p.optBoolean("fullscreen", false));
+                        JSONObject ok = new JSONObject();
+                        ok.put("ok", true);
+                        sendJsResult(reqId, true, ok);
+                    } catch (Exception e) {
+                        sendJsResult(reqId, false, e.getMessage());
+                    }
+                });
+                return;
+            }
+
+            // 所有存储与文件 I/O 全部走单线程串行队列，避免并发覆盖冲突
+            serialIo.execute(() -> {
+                try {
+                    JSONObject p = (jsonPayload == null || jsonPayload.isEmpty())
+                            ? new JSONObject()
+                            : new JSONObject(jsonPayload);
+
+                    switch (op) {
+                        case "initSnapshot": {
+                            boolean connected = SafWorkspaceHelper.isConnected(MainActivity.this);
+                            String label = connected ? SafWorkspaceHelper.getTreeLabel(MainActivity.this) : "";
+                            JSONObject snap = store.initSnapshot(connected, label, lastCrashSummary);
+                            lastCrashSummary = null;
+                            sendJsResult(reqId, true, snap);
+                            break;
+                        }
+                        case "sAll": {
+                            String st = p.optString("store");
+                            JSONArray arr = "books".equals(st)
+                                    ? store.getActiveBooks()
+                                    : ("chapters".equals(st) ? store.getActiveChapters() : new JSONArray());
+                            sendJsResult(reqId, true, arr);
+                            break;
+                        }
+                        case "sGet": {
+                            JSONObject res = store.sGet(p.optString("store"), p.optString("key"));
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "sPut": {
+                            JSONObject res = store.sPut(p.optString("store"), p.getJSONObject("value"));
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "sDel": {
+                            JSONObject res = store.sDel(
+                                    p.optString("store"),
+                                    p.optString("key"),
+                                    p.optString("reason", "user")
+                            );
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "replaceLibrary": {
+                            JSONObject res = store.replaceLibrary(
+                                    p.getJSONArray("books"),
+                                    p.getJSONArray("chapters")
+                            );
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "appendLibrary": {
+                            JSONObject res = store.appendLibrary(
+                                    p.getJSONArray("books"),
+                                    p.getJSONArray("chapters")
+                            );
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "setPending": {
+                            store.setPending(p);
+                            JSONObject ok = new JSONObject();
+                            ok.put("ok", true);
+                            sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "clearPending": {
+                            store.clearPending();
+                            JSONObject ok = new JSONObject();
+                            ok.put("ok", true);
+                            sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "writeWorkspace": {
+                            String bookFolder = p.optString("bookFolder", "《未命名》");
+                            String fileName = p.optString("fileName", "未命名.txt");
+                            String mime = p.optString("mime", "text/plain");
+                            String b64 = p.optString("base64", "");
+                            JSONObject res;
+                            if (!b64.isEmpty()) {
+                                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                                res = SafWorkspaceHelper.writeWorkspaceBytesFile(
+                                        MainActivity.this,
+                                        bookFolder,
+                                        fileName,
+                                        mime,
+                                        bytes
+                                );
+                            } else {
+                                boolean addBom = p.optBoolean("addBom", fileName.toLowerCase().endsWith(".txt"));
+                                res = SafWorkspaceHelper.writeWorkspaceTextFile(
+                                        MainActivity.this,
+                                        bookFolder,
+                                        fileName,
+                                        mime,
+                                        p.optString("text", ""),
+                                        addBom
+                                );
+                            }
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "ensureDailyBackup": {
+                            if (!SafWorkspaceHelper.isConnected(MainActivity.this)) {
+                                JSONObject out = new JSONObject();
+                                out.put("ok", false);
+                                out.put("notConnected", true);
+                                sendJsResult(reqId, true, out);
+                                break;
+                            }
+                            String ymd = p.optString("ymd", "");
+                            if (ymd.isEmpty()) {
+                                ymd = AtomicFileOps.utcPlus8Ymd(System.currentTimeMillis());
+                            }
+                            boolean force = p.optBoolean("force", false);
+                            String fileName = "写作台-" + ymd + ".json";
+                            if (!force && ymd.equals(store.getLastAutoBackupYmd())
+                                    && SafWorkspaceHelper.backupFileExists(MainActivity.this, fileName)) {
+                                JSONObject out = new JSONObject();
+                                out.put("ok", true);
+                                out.put("wrote", false);
+                                sendJsResult(reqId, true, out);
+                                break;
+                            }
+                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
+                            JSONObject wRes = SafWorkspaceHelper.writeWorkspaceTextFile(
+                                    MainActivity.this,
+                                    SafWorkspaceHelper.BACKUP_SUBDIR,
+                                    fileName,
+                                    "application/json",
+                                    jsonText,
+                                    false
+                            );
+                            if (wRes.optBoolean("ok", false)) {
+                                store.setLastAutoBackupYmd(ymd);
+                                SafWorkspaceHelper.pruneOldAutoBackups(MainActivity.this, 30);
+                                wRes.put("wrote", true);
+                            }
+                            sendJsResult(reqId, true, wRes);
+                            break;
+                        }
+                        case "listAutoBackups": {
+                            sendJsResult(reqId, true, SafWorkspaceHelper.listAutoBackups(MainActivity.this));
+                            break;
+                        }
+                        case "readAutoBackup": {
+                            sendJsResult(reqId, true, SafWorkspaceHelper.readAutoBackup(
+                                    MainActivity.this,
+                                    p.optString("name", "")
+                            ));
+                            break;
+                        }
+                        case "listRecycle": {
+                            sendJsResult(reqId, true, store.listRecycle());
+                            break;
+                        }
+                        case "restoreRecycle": {
+                            sendJsResult(reqId, true, store.restoreRecycle(
+                                    p.optString("kind", ""),
+                                    p.optString("id", "")
+                            ));
+                            break;
+                        }
+                        case "purgeRecycle": {
+                            sendJsResult(reqId, true, store.purgeRecycle(
+                                    p.optString("kind", ""),
+                                    p.optString("id", "")
+                            ));
+                            break;
+                        }
+                        case "exportDownload": {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                    != PackageManager.PERMISSION_GRANTED) {
+                                runOnUiThread(() -> {
+                                    pendingDownloadReqId = reqId;
+                                    pendingDownloadPayload = p;
+                                    requestPermissions(
+                                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                                            REQ_LEGACY_WRITE_PERM
+                                    );
+                                });
+                                break;
+                            }
+                            byte[] bytes = Base64.decode(p.optString("base64", ""), Base64.DEFAULT);
+                            JSONObject res = SafWorkspaceHelper.exportToDownloads(
+                                    MainActivity.this,
+                                    p.optString("name", "export.txt"),
+                                    p.optString("mime", "text/plain"),
+                                    bytes
+                            );
+                            sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        default:
+                            sendJsResult(reqId, false, "unknown-op:" + op);
+                    }
+                } catch (Throwable t) {
+                    AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), t);
+                    sendJsResult(reqId, false, t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                }
+            });
+        }
+    }
+}

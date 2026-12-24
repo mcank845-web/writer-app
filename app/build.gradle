@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+def kp = new Properties()
+def kpf = rootProject.file("keystore.properties")
+if (kpf.exists()) {
+    kpf.withInputStream { kp.load(it) }
+}
+def ksPath = kp['storeFile'] ?: "签名/writer.jks"
+def hasReleaseKeystore = kpf.exists() && file(ksPath).exists() && (kp['storePassword'] ?: "") != ""
+
+android {
+    namespace 'io.github.mcank845.writer'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "io.github.mcank845.writer"
+        minSdk 24
+        targetSdk 35
+        versionCode 10201
+        versionName "1.2.1"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(ksPath)
+                storePassword kp['storePassword']
+                keyAlias kp['keyAlias'] ?: "writer"
+                keyPassword kp['keyPassword'] ?: ""
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix ""
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+}

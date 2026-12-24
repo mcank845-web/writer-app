@@ -1,0 +1,2182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5ecd9">
+<meta name="color-scheme" content="light">
+<title>写作台</title>
+<style>
+  :root{
+    --bg:#f5ecd9; --fg:#2b2620; --bar:#faf4e7; --bd:rgba(0,0,0,.12);
+    --sub:#8a7f6d; --acc:#a67c52; --danger:#b3261e; --ok:#5c7a4a;
+    --fs:18px; --lh:1.9; --mw:40em;
+    --ff:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{width:100%;height:100%;overflow:hidden}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--ff);
+    height:100%;overflow:hidden;-webkit-text-size-adjust:100%}
+  .view{display:none;flex-direction:column;width:100%;height:100%;min-width:0}
+  .view.on{display:flex}
+  header{display:flex;align-items:center;flex-wrap:nowrap;gap:7px;flex:none;width:100%;min-width:0;
+    overflow-x:auto;overflow-y:hidden;
+    padding:8px max(10px,env(safe-area-inset-right)) 8px max(10px,env(safe-area-inset-left));
+    padding-top:calc(8px + env(safe-area-inset-top));
+    background:var(--bar);border-bottom:1px solid var(--bd);font-size:13px;color:var(--sub)}
+  header input{flex:1;min-width:0;border:none;background:transparent;color:var(--fg);
+    font-size:15px;font-family:inherit;outline:none;padding:4px 2px;font-weight:600}
+  button{font-family:inherit;font-size:14px;color:var(--fg);background:transparent;
+    border:1px solid var(--bd);border-radius:8px;padding:7px 9px;line-height:1;
+    white-space:nowrap;flex:none}
+  button:active{background:rgba(0,0,0,.07)}
+  button.pri{background:var(--acc);color:#fff;border-color:transparent}
+  button.ghost{opacity:.45}
+  button:disabled{opacity:.28}
+  #btnUndo,#btnRedo{min-width:2.1em;font-size:17px;line-height:1}
+  button.danger{color:var(--danger);border-color:rgba(179,38,30,.35)}
+  #stat{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+  #v-edit header #stat{flex:1;min-width:0}
+  @media (orientation: landscape){
+    header{gap:8px;padding-top:max(6px,env(safe-area-inset-top));padding-bottom:6px}
+    button{padding:6px 10px}
+  }
+  main{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-start;overflow:auto}
+  #ed{flex:1;width:100%;max-width:var(--mw);height:100%;margin:0 auto;
+    padding:18px 16px max(140px,38vh);border:none;outline:none;resize:none;
+    overflow-y:auto;scroll-padding-bottom:84px;
+    background:transparent;color:var(--fg);
+    font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em}
+  .list{width:100%;max-width:var(--mw)}
+  .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px 16px 0;flex:none}
+  #chTitle{display:block;width:100%;border:none;outline:none;background:transparent;
+    color:var(--fg);font-family:var(--ff);font-size:calc(var(--fs) + 2px);font-weight:600;
+    text-align:center;letter-spacing:.06em;padding:10px 0 12px}
+  #chTitle::placeholder{color:var(--sub);opacity:.6}
+  .rule{height:1px;background:var(--bd);margin:0 0 2px}
+  .boxbar{padding:8px 16px;font-size:12px;color:var(--sub);
+    border-bottom:1px solid var(--bd);background:var(--bar);
+    display:flex;flex-direction:column;gap:3px;align-items:stretch}
+  .dirline{color:var(--sub);opacity:.8;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;font-size:11.5px}
+  .dirline:active{opacity:.5}
+  .boxbar b{color:var(--fg);font-weight:600}
+  .item{display:flex;align-items:center;gap:8px;padding:13px 14px;border-bottom:1px solid var(--bd)}
+  .item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+  .item .s{color:var(--sub);font-size:12px;white-space:nowrap}
+  .item .more{border:none;padding:6px 8px;color:var(--sub)}
+  .item .no{color:var(--sub);font-size:12px;width:1.8em;flex:none;text-align:right}
+  .badge{font-size:11px;padding:2px 6px;border-radius:6px;white-space:nowrap;flex:none}
+  .badge.b-draft{background:rgba(166,124,82,.16);color:var(--acc)}
+  .badge.b-done{background:rgba(92,122,74,.16);color:var(--ok)}
+  .empty{padding:56px 22px;text-align:center;color:var(--sub);font-size:14px;line-height:2}
+  .mask{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:15;display:flex;align-items:flex-end}
+  .sheet{width:100%;background:var(--bar);border-radius:16px 16px 0 0;
+    padding:10px 14px calc(14px + env(safe-area-inset-bottom));
+    box-shadow:0 -10px 34px rgba(0,0,0,.18)}
+  .sheet .sh{padding:8px 4px 12px;font-size:13px;color:var(--sub);text-align:center;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sheet button{display:block;width:100%;text-align:center;border:none;border-radius:10px;
+    padding:14px;font-size:16px;margin:4px 0}
+  .sheet button:active{background:rgba(0,0,0,.07)}
+  .sheet button.danger{color:var(--danger)}
+  .row{display:flex;align-items:center;gap:12px;margin:12px 0;font-size:14px}
+  .row>label{width:4.2em;color:var(--sub);flex:none}
+  .row input[type=range]{flex:1;accent-color:var(--acc)}
+  .row input[type=number]{width:4em;text-align:center;font-family:inherit;font-size:14px;
+    padding:6px;border-radius:8px;border:1px solid var(--bd);background:transparent;color:var(--fg)}
+  .sw{display:flex;gap:12px;flex:1}
+  .sw i{width:30px;height:30px;border-radius:50%;border:2px solid transparent;box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)}
+  .sw i.on{border-color:var(--acc)}
+  select{flex:1;font-family:inherit;font-size:14px;padding:7px 8px;border-radius:8px;
+    border:1px solid var(--bd);background:transparent;color:var(--fg)}
+  .foot{display:flex;gap:10px;margin-top:16px}
+  .foot button{flex:1;padding:11px}
+  #toast{position:fixed;left:50%;bottom:96px;z-index:30;pointer-events:none;
+    transform:translateX(-50%) translateY(8px);opacity:0;transition:.18s;
+    background:rgba(0,0,0,.82);color:#fff;padding:9px 16px;border-radius:20px;font-size:13px;
+    max-width:86vw;text-align:center}
+  #toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  #shelfStat.warn{color:var(--danger);font-weight:600}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--danger);
+    margin-left:4px;vertical-align:middle}
+  .wsbar{padding:7px 14px;font-size:12px;color:var(--sub);background:var(--bar);
+    border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:10px;flex:none}
+  .wsbar .ws-link{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  .wsbar .ws-link.warn{color:var(--danger);font-weight:600}
+  .wsbar .ws-act{font-size:12px;color:var(--sub);cursor:pointer;white-space:nowrap;flex:none}
+  .migwarn{display:none;padding:9px 14px;font-size:12.5px;color:var(--danger);background:rgba(179,38,30,.08);
+    border-bottom:1px solid rgba(179,38,30,.22);cursor:pointer;flex:none;line-height:1.5}
+  .migwarn.on{display:block}
+  .modal-card{width:100%;max-width:460px;margin:auto;background:var(--bar);border-radius:14px;
+    padding:18px 16px 16px;box-shadow:0 12px 38px rgba(0,0,0,.22);max-height:86%;overflow:auto}
+  .modal-card h3{margin:0 0 10px;font-size:16px;color:var(--fg)}
+  .modal-card p{margin:8px 0;font-size:13.5px;line-height:1.65;color:var(--fg);white-space:pre-line}
+  .modal-card .hint{font-size:12.5px;color:var(--sub);line-height:1.6}
+  .modal-card .btns{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+  .modal-card .btns button{width:100%;padding:12px;font-size:15px}
+</style>
+</head>
+<body>
+
+<div id="v-shelf" class="view on">
+  <header>
+    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1;white-space:nowrap">书架</span>
+    <span id="shelfStat"></span>
+    <button id="btnBackup">备份</button>
+    <button id="btnRestore">恢复</button>
+    <button id="btnNewBook" class="pri">+ 新书</button>
+  </header>
+  <div class="wsbar">
+    <span class="ws-link" id="wsStatusBtn">工作区：检测中</span>
+    <span class="ws-act" id="recycleEntry">回收站</span>
+  </div>
+  <div class="migwarn" id="migWarn">你没有导入旧备份，之前的稿子不会自动出现。（点此导入旧备份 .json）</div>
+  <main><div class="list" id="bookList"></div></main>
+</div>
+
+<div id="v-book" class="view">
+  <header>
+    <button id="btnToShelf">‹ 书架</button>
+    <input id="bookTitle" placeholder="书名">
+    <button id="btnNewCh">+ 章</button>
+    <button id="btnBookMore">⋯</button>
+  </header>
+  <div class="boxbar" id="boxBar"></div>
+  <main><div class="list" id="chList"></div></main>
+</div>
+
+<div id="v-edit" class="view">
+  <header>
+    <button id="btnToBook">‹ 目录</button>
+    <button id="btnUndo" title="上一步（撤销一行）">↶</button>
+    <button id="btnRedo" title="下一步（恢复撤销的行）">↷</button>
+    <span id="stat">0 字</span>
+    <button id="btnMore">⋯</button>
+    <button id="btnFinal" class="pri">定稿</button>
+  </header>
+  <main>
+    <div class="titlewrap">
+      <input id="chTitle" placeholder="章节标题">
+      <div class="rule"></div>
+    </div>
+    <textarea id="ed" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="在这里写……"></textarea>
+  </main>
+</div>
+
+<input type="file" id="fileImport" accept=".json" style="display:none">
+<input type="file" id="fileTxt" accept=".txt,text/plain" multiple style="display:none">
+<input type="file" id="fileJson" accept=".json,application/json" multiple style="display:none">
+<div id="toast"></div>
+
+<script>
+(function(){
+  'use strict';
+
+  const $ = function(s){ return document.querySelector(s); };
+  const vShelf=$('#v-shelf'), vBook=$('#v-book'), vEdit=$('#v-edit');
+  const bookListEl=$('#bookList'), chListEl=$('#chList'), boxBar=$('#boxBar');
+  const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
+
+  // ---------------- 存储适配层（文件后端桥，无浏览器存储） ----------------
+  const X = { mode:'file', storageError:false, ready:false, wsConnected:false, wsLabel:'' };
+  let _reqSeq = 1;
+  const _pendingReqs = {};
+  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null };
+
+  window.__writerCb = function(reqId, ok, payload){
+    const entry = _pendingReqs[reqId];
+    if(!entry) return;
+    delete _pendingReqs[reqId];
+    if(ok) entry.resolve(payload);
+    else entry.reject(new Error(typeof payload === 'string' ? payload : ((payload && payload.message) || 'native-error')));
+  };
+
+  function hasNativeBridge(){
+    return !!(window.WriterNative && typeof window.WriterNative.postMessage === 'function');
+  }
+
+  function bridgeCall(op, payload){
+    if(window.__WRITER_BRIDGE__ && typeof window.__WRITER_BRIDGE__.handle === 'function'){
+      return Promise.resolve().then(function(){
+        return window.__WRITER_BRIDGE__.handle(op, payload || {});
+      });
+    }
+    if(hasNativeBridge()){
+      return new Promise(function(resolve, reject){
+        const id = _reqSeq++;
+        _pendingReqs[id] = { resolve:resolve, reject:reject };
+        try{
+          window.WriterNative.postMessage(id, op, JSON.stringify(payload || {}));
+        }catch(e){
+          delete _pendingReqs[id];
+          reject(e);
+        }
+      });
+    }
+    return memHandle(op, payload || {});
+  }
+
+  function countMemRecycle(){
+    const delBookIds={};
+    let n=0;
+    _memFallback.books.forEach(function(b){ if(b && b.deletedAt){ delBookIds[b.id]=1; n++; } });
+    Object.keys(_memFallback.chapters).forEach(function(k){
+      const c=_memFallback.chapters[k];
+      if(c && c.deletedAt && !delBookIds[c.bookId]) n++;
+    });
+    return n;
+  }
+
+  function memHandle(op, p){
+    if(op==='initSnapshot'){
+      return Promise.resolve({
+        books:_memFallback.books.filter(function(b){ return !b.deletedAt; }),
+        chapters:Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; }).filter(function(c){ return !c.deletedAt; }),
+        cfg:_memFallback.meta.cfg || null,
+        lastBackup:_memFallback.meta.lastBackup || null,
+        importRollback:_memFallback.meta.importRollback || null,
+        evicted:_memFallback.meta.evicted || [],
+        migrationDone:!!_memFallback.meta.migrationDone,
+        migrationSkipped:!!_memFallback.meta.migrationSkipped,
+        pending:_memFallback.pending,
+        recycleCount:countMemRecycle(),
+        wsConnected:false,
+        wsLabel:'',
+        recoveredFromBak:false,
+        lastCrash:null
+      });
+    }
+    if(op==='sAll'){
+      if(p.store==='books') return Promise.resolve(_memFallback.books.filter(function(b){ return !b.deletedAt; }));
+      if(p.store==='chapters') return Promise.resolve(Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; }).filter(function(c){ return !c.deletedAt; }));
+      return Promise.resolve([]);
+    }
+    if(op==='sGet'){
+      if(p.store==='meta') return Promise.resolve(_memFallback.meta[p.key]===undefined?null:{ k:p.key, v:_memFallback.meta[p.key] });
+      if(p.store==='books') return Promise.resolve(_memFallback.books.filter(function(b){ return b.id===p.key && !b.deletedAt; })[0] || null);
+      if(p.store==='chapters'){ const c=_memFallback.chapters[p.key]; return Promise.resolve(c&&!c.deletedAt?c:null); }
+      return Promise.resolve(null);
+    }
+    if(op==='sPut'){
+      const v=p.value;
+      if(p.store==='books'){
+        const idx=_memFallback.books.findIndex(function(b){ return b.id===v.id; });
+        if(idx>=0) _memFallback.books[idx]=v; else _memFallback.books.push(v);
+      } else if(p.store==='chapters'){
+        _memFallback.chapters[v.id]=v;
+      } else if(p.store==='meta'){
+        _memFallback.meta[v.k]=v.v;
+      }
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='sDel'){
+      const now=Date.now();
+      if(p.store==='books'){
+        _memFallback.books.forEach(function(b){ if(b.id===p.key){ b.deletedAt=now; b.deleteReason=p.reason||'user'; } });
+        Object.keys(_memFallback.chapters).forEach(function(k){
+          if(_memFallback.chapters[k].bookId===p.key && !_memFallback.chapters[k].deletedAt){
+            _memFallback.chapters[k].deletedAt=now; _memFallback.chapters[k].deleteReason=p.reason||'user';
+          }
+        });
+      } else if(p.store==='chapters'){
+        const c=_memFallback.chapters[p.key];
+        if(c){ c.deletedAt=now; c.deleteReason=p.reason||'user'; }
+      } else if(p.store==='meta'){
+        delete _memFallback.meta[p.key];
+      }
+      return Promise.resolve({ ok:true, recycleCount:countMemRecycle() });
+    }
+    if(op==='replaceLibrary'){
+      _memFallback.books = (p.books||[]).map(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; return nb; });
+      _memFallback.chapters = {};
+      (p.chapters||[]).forEach(function(c){ const nc=Object.assign({},c); delete nc.deletedAt; delete nc.deleteReason; _memFallback.chapters[nc.id]=nc; });
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='appendLibrary'){
+      (p.books||[]).forEach(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; _memFallback.books.push(nb); });
+      (p.chapters||[]).forEach(function(c){ const nc=Object.assign({},c); delete nc.deletedAt; delete nc.deleteReason; _memFallback.chapters[nc.id]=nc; });
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='setPending'){ _memFallback.pending = p; return Promise.resolve({ ok:true }); }
+    if(op==='clearPending'){ _memFallback.pending = null; return Promise.resolve({ ok:true }); }
+    if(op==='listRecycle'){
+      const delBookIds={};
+      const bks=_memFallback.books.filter(function(b){ if(b && b.deletedAt){ delBookIds[b.id]=1; return true; } return false; });
+      const chs=Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; }).filter(function(c){ return c && c.deletedAt && !delBookIds[c.bookId]; });
+      return Promise.resolve({ books:bks, chapters:chs });
+    }
+    if(op==='restoreRecycle'){
+      if(p.kind==='book'){
+        _memFallback.books.forEach(function(b){ if(b.id===p.id){ delete b.deletedAt; delete b.deleteReason; } });
+        Object.keys(_memFallback.chapters).forEach(function(k){
+          const c=_memFallback.chapters[k];
+          if(c && c.bookId===p.id && c.deleteReason!=='evict'){ delete c.deletedAt; delete c.deleteReason; }
+        });
+      } else if(p.kind==='chapter'){
+        const c=_memFallback.chapters[p.id];
+        if(c){
+          delete c.deletedAt; delete c.deleteReason;
+          _memFallback.books.forEach(function(b){ if(b.id===c.bookId){ delete b.deletedAt; delete b.deleteReason; } });
+        }
+      }
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='purgeRecycle'){
+      if(p.kind==='book'){
+        _memFallback.books=_memFallback.books.filter(function(b){ return b.id!==p.id; });
+        Object.keys(_memFallback.chapters).forEach(function(k){
+          if(_memFallback.chapters[k] && _memFallback.chapters[k].bookId===p.id) delete _memFallback.chapters[k];
+        });
+      }
+      if(p.kind==='chapter') delete _memFallback.chapters[p.id];
+      return Promise.resolve({ ok:true });
+    }
+    return Promise.resolve({ ok:false, notConnected:true, reason:'no-native-bridge' });
+  }
+
+  async function sAll(store){
+    const r = await bridgeCall('sAll', { store:store });
+    return Array.isArray(r) ? r : [];
+  }
+  async function sGet(store, k){
+    const r = await bridgeCall('sGet', { store:store, key:k });
+    return r || undefined;
+  }
+  async function sPut(store, v){
+    const r = await bridgeCall('sPut', { store:store, value:v });
+    if(!r || r.ok !== true){
+      X.storageError = true;
+      return false;
+    }
+    X.storageError = false;
+    return true;
+  }
+  async function sDel(store, k, reason){
+    const r = await bridgeCall('sDel', { store:store, key:k, reason:reason||'user' });
+    if(r && typeof r.recycleCount === 'number') S.recycleCount = r.recycleCount;
+    return !!(r && r.ok);
+  }
+
+  // ---------------- 状态 ----------------
+  const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
+    lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
+  let navDepth=0;
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:5 };
+  const THEMES=[
+    { id:'paper', bg:'#f5ecd9', fg:'#2b2620' },
+    { id:'green', bg:'#cfe6cd', fg:'#1e2a1f' },
+    { id:'white', bg:'#ffffff', fg:'#232323' },
+    { id:'rose',  bg:'#f2e6e3', fg:'#2a2220' },
+    { id:'night', bg:'#1b1b1e', fg:'#cfcac2' }
+  ];
+  const FONTS={
+    system:'system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif',
+    serif:'"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif',
+    mono:'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
+  };
+
+  function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+  function esc(s){ return String(s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+  function cn(t){ return (t||'').replace(/\s/g,'').length; }
+  function indentText(t){
+    return String(t||'').replace(/\r\n/g,'\n').split('\n').map(function(line){
+      const s2=line.replace(/^[ \t\u3000]+/,'');
+      return s2 ? '\u3000\u3000'+s2 : line;
+    }).join('\n');
+  }
+  function fmtTime(ts){
+    const d=new Date(Number(ts||Date.now()) + 8*3600000), p=function(x){ return (x<10?'0':'')+x; };
+    return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes());
+  }
+  function todayYmdUtc8(ts){
+    const d=new Date(Number(ts||Date.now()) + 8*3600000), p=function(x){ return (x<10?'0':'')+x; };
+    return ''+d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate());
+  }
+  function toast(msg){
+    const el=$('#toast'); el.textContent=msg; el.classList.add('on');
+    clearTimeout(toast._t); toast._t=setTimeout(function(){ el.classList.remove('on'); },2200);
+  }
+  function showAlertDialog(title, message, btnText, onOk){
+    const mask=document.createElement('div'); mask.className='mask'; mask.style.alignItems='center'; mask.style.padding='16px';
+    const card=document.createElement('div'); card.className='modal-card';
+    card.innerHTML=
+      '<h3>'+esc(title||'提示')+'</h3>'+
+      '<p>'+esc(message||'')+'</p>'+
+      '<div class="btns"><button class="pri" id="alertOkBtn">'+esc(btnText||'确定')+'</button></div>';
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    card.querySelector('#alertOkBtn').addEventListener('click',function(){
+      mask.remove();
+      if(onOk) onOk();
+    });
+  }
+  function statusLine(n,total){
+    let s=n+' 本 · '+total+' 字';
+    if(X.storageError) s+='　·　⚠存储异常';
+    const days=S.lastBackup?Math.floor((Date.now()-S.lastBackup)/864e5):-1;
+    if(days<0) s+='　·　⚠未备份'; else if(days>7) s+='　·　⚠'+days+'天';
+    return s;
+  }
+  function renderWsBar(){
+    const wsEl=$('#wsStatusBtn');
+    if(wsEl){
+      if(!X.ready){
+        wsEl.textContent='工作区：检测中';
+        wsEl.classList.remove('warn');
+      }else if(X.wsConnected){
+        wsEl.textContent='工作区：已连接'+(X.wsLabel?'（'+X.wsLabel+'）':'');
+        wsEl.classList.remove('warn');
+      }else{
+        wsEl.textContent='工作区：未连接（点此授权目录）';
+        wsEl.classList.add('warn');
+      }
+    }
+    const re=$('#recycleEntry');
+    if(re) re.textContent='回收站'+(S.recycleCount?'（'+S.recycleCount+'）':'');
+    const mw=$('#migWarn');
+    if(mw) mw.classList.toggle('on', !!(S.migrationSkipped && !S.books.length));
+  }
+  // v1.1：写入失败不许静默
+  function markStorageBad(){
+    X.storageError=true;
+    try{ renderShelf(); }catch(e){}
+    toast('存储写入失败（可能是空间满了）——立刻导出备份，别继续写');
+    try{
+      const b=$('#btnBackup');
+      if(b&&!b.querySelector('.dot')) b.insertAdjacentHTML('beforeend','<span class="dot"></span>');
+    }catch(e){}
+  }
+
+  // ---------------- 设置 ----------------
+  function applyCfg(){
+    const t=THEMES.filter(function(x){ return x.id===S.cfg.theme; })[0]||THEMES[0];
+    const r=document.documentElement.style;
+    r.setProperty('--fs',S.cfg.fs+'px');
+    r.setProperty('--lh',S.cfg.lh);
+    r.setProperty('--mw',S.cfg.mw+'em');
+    r.setProperty('--bg',t.bg);
+    r.setProperty('--fg',t.fg);
+    r.setProperty('--ff',FONTS[S.cfg.font]||FONTS.system);
+    const meta=document.querySelector('meta[name=theme-color]');
+    if(meta) meta.setAttribute('content',t.bg);
+  }
+  async function saveCfg(){ try{ await sPut('meta',{k:'cfg',v:S.cfg}); }catch(e){} }
+
+  // ---------------- 数据 ----------------
+  function chaptersOf(bookId){
+    return Object.keys(S.chapters).map(function(k){ return S.chapters[k]; })
+      .filter(function(c){ return c && c.bookId===bookId && !c.deletedAt; })
+      .sort(function(a,b){ return (a.seq||0)-(b.seq||0); });
+  }
+  function draftOf(bookId){
+    return chaptersOf(bookId).filter(function(c){ return c.status!=='done'; });
+  }
+  function boxOf(bookId){
+    return chaptersOf(bookId).filter(function(c){ return c.status==='done'; })
+      .sort(function(a,b){ return (a.finalizedAt||0)-(b.finalizedAt||0); });
+  }
+  function boxSize(){ return Math.max(1, Math.min(20, S.cfg.boxSize||5)); }
+
+  // ---------------- 上一步 / 下一步（v1.2） ----------------
+  // 一步 = 一次回车。撤销回到"该行开始前"的状态，所以一次撤销 = 退掉一行
+  // （当前行还没按回车时，撤销退掉的是这半行）。
+  const HIST_MAX = 10;          // 最多 10 步
+  const HIST_CHARS = 200000;    // 每章历史总量上限（防止把存储挤爆）
+  let hist = { undo:[], redo:[] };
+  let programmatic = false;
+
+  function lineStartOf(s){
+    const i = String(s==null?'':s).lastIndexOf('\n');
+    return i < 0 ? '' : String(s).slice(0, i+1);
+  }
+  function histKeyOf(id){ return 'hist:'+id; }
+
+  function trimHist(){
+    let sum = 0;
+    const all = hist.undo.concat(hist.redo);
+    for (const x of all) sum += x.length;
+    while (sum > HIST_CHARS && (hist.undo.length>1 || hist.redo.length)) {
+      const drop = hist.undo.length>1 ? hist.undo.shift() : hist.redo.shift();
+      sum -= drop.length;
+    }
+  }
+  function updateHistBtns(){
+    const u=$('#btnUndo'), r=$('#btnRedo');
+    if(u) u.disabled = !(hist.undo.length || ed.value!==lineStartOf(ed.value));
+    if(r) r.disabled = !hist.redo.length;
+  }
+  function saveHist(){
+    if(!S.chId) return;
+    try{
+      sPut('meta',{ k:histKeyOf(S.chId), v:{ undo:hist.undo.slice(), redo:hist.redo.slice(), at:Date.now() } });
+    }catch(e){}
+  }
+  async function loadHist(id){
+    hist = { undo:[], redo:[] };
+    try{
+      const r = await sGet('meta', histKeyOf(id));
+      if(r && r.v && Array.isArray(r.v.undo)){
+        hist.undo = r.v.undo.filter(function(x){ return typeof x==='string'; });
+        hist.redo = Array.isArray(r.v.redo) ? r.v.redo.filter(function(x){ return typeof x==='string'; }) : [];
+        while(hist.undo.length>HIST_MAX) hist.undo.shift();
+        while(hist.redo.length>HIST_MAX) hist.redo.shift();
+      }
+    }catch(e){}
+    updateHistBtns();
+  }
+  function pushHist(snap){
+    try{
+      hist.undo.push(snap);
+      while(hist.undo.length>HIST_MAX) hist.undo.shift();
+      hist.redo.length = 0;
+      trimHist(); saveHist(); updateHistBtns();
+    }catch(e){}
+  }
+  function setEditorText(s){
+    programmatic = true;
+    ed.value = s;
+    try{ ed.setSelectionRange(s.length, s.length); }catch(e){}
+    const c=S.chapters[S.chId]; if(c){ c.content = s; }
+    programmatic = false;
+    scheduleSave();
+    renderEditStat(' · 未保存');
+  }
+  function doUndo(){
+    if(!S.chId) return;
+    const cur = ed.value;
+    const ls = lineStartOf(cur);
+    let target;
+    if(cur !== ls){
+      target = ls;                    // 先撤掉"还没写完的半行"
+    }else if(hist.undo.length){
+      target = hist.undo.pop();       // 再撤掉上一整行
+    }else{
+      target = undefined;
+    }
+    if(target===undefined || target===cur){
+      updateHistBtns();
+      toast('没有更早的步骤了');
+      return;
+    }
+    hist.redo.push(cur);
+    while(hist.redo.length>HIST_MAX) hist.redo.shift();
+    setEditorText(target);
+    saveHist(); updateHistBtns();
+    toast('上一步'+(hist.undo.length?'（还能退 '+hist.undo.length+' 步）':''));
+  }
+  function doRedo(){
+    if(!S.chId) return;
+    if(!hist.redo.length){ toast('没有下一步了'); return; }
+    const cur = ed.value;
+    const target = hist.redo.pop();
+    hist.undo.push(cur);
+    while(hist.undo.length>HIST_MAX) hist.undo.shift();
+    setEditorText(target);
+    saveHist(); updateHistBtns();
+    toast('下一步');
+  }
+
+  // ---------------- 渲染 ----------------
+  function show(view){
+    [vShelf,vBook,vEdit].forEach(function(v){ v.classList.remove('on'); });
+    view.classList.add('on');
+  }
+
+  function renderShelf(){
+    S.books.sort(function(a,b){ return (b.updatedAt||0)-(a.updatedAt||0); });
+    let total=0, chCount=0, boxCount=0;
+    S.books.forEach(function(b){
+      chaptersOf(b.id).forEach(function(c){
+        total+=cn(c.content); chCount++;
+        if(c.status==='done') boxCount++;
+      });
+    });
+    shelfStat.textContent=statusLine(S.books.length,total);
+    shelfStat.classList.toggle('warn', !!(X.storageError || !S.lastBackup || (Date.now()-S.lastBackup)>7*864e5));
+    renderWsBar();
+    if(!S.books.length){
+      bookListEl.innerHTML='<div class="empty">还没有书。<br>点右上角「+ 新书」开一本，或点右上角「恢复」导入旧备份。</div>';
+      return;
+    }
+    bookListEl.innerHTML=S.books.map(function(b){
+      const chs=chaptersOf(b.id);
+      const w=chs.reduce(function(m,c){ return m+cn(c.content); },0);
+      const bx=chs.filter(function(c){ return c.status==='done'; }).length;
+      const df=chs.filter(function(c){ return c.status!=='done'; }).length;
+      return '<div class="item" data-id="'+b.id+'">'+
+        '<div class="t">'+esc(b.title)+'</div>'+
+        '<div class="s">稿箱 '+bx+'/'+boxSize()+(df?' · 草稿 '+df:'')+' · '+w+' 字</div>'+
+        '<button class="more" data-more="book" data-id="'+b.id+'">⋯</button>'+
+      '</div>';
+    }).join('');
+    Array.prototype.forEach.call(bookListEl.querySelectorAll('.item'),function(el){
+      el.addEventListener('click',function(ev){ if(!ev.target.dataset.more) openBook(el.dataset.id); });
+    });
+    Array.prototype.forEach.call(bookListEl.querySelectorAll('.more'),function(el){
+      el.addEventListener('click',function(ev){ ev.stopPropagation(); bookMenu(el.dataset.id); });
+    });
+  }
+
+  function renderBook(){
+    const book=S.books.filter(function(b){ return b.id===S.bookId; })[0];
+    if(!book){ goShelf(); return; }
+    bookTitleIn.value=book.title;
+
+    const chs=chaptersOf(S.bookId);
+    const bx=boxOf(S.bookId), df=draftOf(S.bookId);
+    const dirNow=displayDirOf(book);
+    const wsTag=X.wsConnected?'已连接':'未连接，点这里授权';
+    boxBar.innerHTML='<div>稿箱 <b>'+bx.length+'/'+boxSize()+'</b>'+
+      (bx.length>=boxSize()?'（已满，下一章定稿会顶掉最早的一章）':'')+
+      (df.length?'　·　草稿 <b>'+df.length+'</b>（定稿后才能开新章）':'')+'</div>'+
+      '<div class="dirline" id="dirLink">'+esc(dirNow)+'　（工作区：'+wsTag+'）</div>'+
+      '<div class="dirline" id="importLink">导入 txt 文件（从副机带回的草稿）→</div>';
+    const dl=boxBar.querySelector('#dirLink');
+    if(dl) dl.addEventListener('click',function(){ editDir(book); });
+    const il=boxBar.querySelector('#importLink');
+    if(il) il.addEventListener('click',function(){ $('#fileTxt').click(); });
+
+    if(!chs.length){
+      chListEl.innerHTML='<div class="empty">这还没写东西。<br>点「+ 章」开第一章。</div>';
+      return;
+    }
+    chListEl.innerHTML=chs.map(function(c){
+      const done=c.status==='done';
+      return '<div class="item" data-id="'+c.id+'">'+
+        '<div class="no">'+(c.seq||'')+'</div>'+
+        '<div class="t">'+esc(c.title||'未命名')+'</div>'+
+        '<span class="badge '+(done?'b-done':'b-draft')+'">'+(done?'定稿':'草稿')+'</span>'+
+        '<div class="s">'+cn(c.content)+'</div>'+
+        '<button class="more" data-more="ch" data-id="'+c.id+'">⋯</button>'+
+      '</div>';
+    }).join('');
+    Array.prototype.forEach.call(chListEl.querySelectorAll('.item'),function(el){
+      el.addEventListener('click',function(ev){ if(!ev.target.dataset.more) openChapter(el.dataset.id); });
+    });
+    Array.prototype.forEach.call(chListEl.querySelectorAll('.more'),function(el){
+      el.addEventListener('click',function(ev){ ev.stopPropagation(); chMenu(el.dataset.id); });
+    });
+  }
+
+  function renderEditStat(suffix){
+    const c=S.chapters[S.chId];
+    const tag=c&&c.status==='done'?' · 已定稿':'';
+    statEl.textContent=cn(ed.value)+' 字'+tag+(suffix||'');
+  }
+
+  // ---------------- 导航 ----------------
+  function currentView(){
+    if(vEdit.classList.contains('on')) return 'edit';
+    if(vBook.classList.contains('on')) return 'book';
+    return 'shelf';
+  }
+  function goShelfInternal(){ flushSave(); S.bookId=null; S.chId=null; renderShelf(); show(vShelf); }
+  function goBookInternal(){ flushSave(); S.chId=null; renderBook(); show(vBook); }
+  let _caretMirror=null;
+  function ensureCaretVisible(){
+    try{
+      if(!vEdit || !vEdit.classList.contains('on') || !ed || !ed.clientHeight) return;
+      if(!_caretMirror){
+        _caretMirror=document.createElement('div');
+        _caretMirror.style.cssText='position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box';
+        document.body.appendChild(_caretMirror);
+      }
+      const st=window.getComputedStyle?window.getComputedStyle(ed):null;
+      if(st){
+        _caretMirror.style.width=ed.clientWidth+'px';
+        _caretMirror.style.fontFamily=st.fontFamily;
+        _caretMirror.style.fontSize=st.fontSize;
+        _caretMirror.style.lineHeight=st.lineHeight;
+        _caretMirror.style.letterSpacing=st.letterSpacing;
+        _caretMirror.style.padding=st.padding;
+      }
+      const pos=typeof ed.selectionEnd==='number'?ed.selectionEnd:ed.value.length;
+      const before=ed.value.slice(0,pos);
+      _caretMirror.textContent=before;
+      const mark=document.createElement('span');
+      mark.textContent='\u200b';
+      _caretMirror.appendChild(mark);
+      const lineH=parseFloat((st&&st.lineHeight)||'34')||34;
+      const caretTop=mark.offsetTop;
+      const caretBottom=caretTop+lineH;
+      const keepBottom=Math.max(48, Math.round(lineH*1.8));
+      const maxVisibleBottom=ed.scrollTop+ed.clientHeight-keepBottom;
+      if(caretBottom>maxVisibleBottom){
+        ed.scrollTop=Math.max(0, caretBottom-ed.clientHeight+keepBottom);
+      }else if(caretTop<ed.scrollTop+16){
+        ed.scrollTop=Math.max(0, caretTop-16);
+      }
+    }catch(e){}
+  }
+  window.__writerCanGoBack = function(){
+    if(document.querySelector('.mask')) return true;
+    return currentView() !== 'shelf';
+  };
+  window.__writerGoBack = function(){
+    const masks = document.querySelectorAll('.mask');
+    if(masks.length){ masks[masks.length-1].remove(); return true; }
+    const cur = currentView();
+    if(cur==='edit'){ goBookInternal(); return true; }
+    if(cur==='book'){ goShelfInternal(); return true; }
+    return false;
+  };
+  function goShelf(){
+    if(currentView()==='shelf'){ S.bookId=null; S.chId=null; renderShelf(); show(vShelf); return; }
+    if(!hasNativeBridge() && navDepth>0){ navDepth--; try{ history.back(); return; }catch(e){} }
+    goShelfInternal();
+  }
+  async function openBook(id){
+    flushSave();
+    if(!hasNativeBridge()){ try{ history.pushState({v:'book'},''); navDepth++; }catch(e){} }
+    S.bookId=id;
+    const book=S.books.filter(function(b){ return b.id===id; })[0];
+    if(!book) return;
+    book.updatedAt=Date.now();
+    await sPut('books',book);
+    renderBook(); show(vBook);
+  }
+  function openChapter(id){
+    flushSave();
+    if(!hasNativeBridge()){ try{ history.pushState({v:'edit'},''); navDepth++; }catch(e){} }
+    S.chId=id;
+    const c=S.chapters[id];
+    if(!c) return;
+    let body=c.content||'';
+    if(body.trim()===''){
+      if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; sPut('chapters',c); }
+    } else if(!/^[ \t\u3000]/.test(body)){
+      body='\u3000\u3000'+body; c.content=body; sPut('chapters',c);
+    }
+    ed.value=body;
+    $('#chTitle').value=c.title||'';
+    $('#btnFinal').textContent=c.status==='done'?'已定稿':'定稿';
+    $('#btnFinal').classList.toggle('ghost', c.status==='done');
+    renderEditStat();
+    show(vEdit);
+    loadHist(id);
+  }
+  function goBook(){
+    if(!hasNativeBridge() && currentView()==='edit' && navDepth>0){
+      navDepth--; try{ history.back(); return; }catch(e){}
+    }
+    goBookInternal();
+  }
+
+  // ---------------- 保存（wc_pending 输入仅写内存，500ms 过桥落盘） ----------------
+  var saveTimer=null, pendingTimer=null, dirty=false, pendingDraft=null;
+  function flushPendingBridge(){
+    clearTimeout(pendingTimer);
+    if(!pendingDraft) return;
+    const snap = pendingDraft;
+    bridgeCall('setPending', snap).catch(function(){});
+  }
+  function scheduleSave(){
+    dirty=true; renderEditStat(' · 未保存');
+    if(S.chId){
+      pendingDraft = { id:S.chId, content:ed.value, at:Date.now() };
+      clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(flushPendingBridge, 500);
+    }
+    clearTimeout(saveTimer); saveTimer=setTimeout(flushSave,450);
+  }
+  async function flushSave(){
+    clearTimeout(saveTimer);
+    clearTimeout(pendingTimer);
+    if(!dirty||!S.chId) return;
+    const c=S.chapters[S.chId]; if(!c) return;
+    c.content=ed.value; c.updatedAt=Date.now(); dirty=false;
+    try{
+      const ok1=await sPut('chapters',c);
+      const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+      let ok2=true;
+      if(b){ b.updatedAt=Date.now(); ok2=await sPut('books',b); }
+      if(!ok1||!ok2) throw new Error('storage-write-failed');
+      pendingDraft=null;
+      bridgeCall('clearPending').catch(function(){});
+      renderEditStat(' · '+fmtTime(c.updatedAt));
+      scheduleAutoBackup();
+    }catch(e){
+      dirty=true;
+      flushPendingBridge();
+      renderEditStat(' · 保存失败');
+      markStorageBad();
+    }
+  }
+  window.__writerFlushOnPause = function(){
+    if(dirty && S.chId){
+      pendingDraft = { id:S.chId, content:ed.value, at:Date.now() };
+      flushPendingBridge();
+    }
+    flushSave();
+  };
+
+  // ---------------- 定稿 / 稿箱 ----------------
+  async function finalize(){
+    if(!S.chId) return;
+    const c=S.chapters[S.chId]; if(!c) return;
+    if(c.status==='done'){ toast('这章已经定稿了'); return; }
+    if(!(ed.value||'').trim()){ toast('空章不能定稿'); return; }
+    if(!confirm('给「'+(c.title||'未命名')+'」定稿？\n定稿后它进入稿箱，之后不能再改成草稿（但还能编辑正文）。')) return;
+
+    c.content=ed.value;
+    c.status='done';
+    c.finalizedAt=Date.now();
+    c.updatedAt=Date.now();
+    dirty=false;
+    await sPut('chapters',c);
+
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    if(b){ b.updatedAt=Date.now(); await sPut('books',b); }
+
+    const r=await evict(c.bookId,false);
+
+    renderEditStat();
+    $('#btnFinal').textContent='已定稿';
+    $('#btnFinal').classList.add('ghost');
+
+    if(r.blocked){
+      const oc=r.blocked;
+      toast('已定稿；稿箱满了，但「'+(oc.title||'最早那章')+'」还没导出过，也没发到工作区');
+      sheet('稿箱满了', [
+        { label:'导出「'+(oc.title||'最早那章')+'」并清出', fn:async function(){
+            const ok=await exportById(oc.id);
+            const r2=await evict(c.bookId,true);
+            if(r2.out.length) toast('「'+(r2.out[0].title||'')+'」已清出稿箱');
+            else if(!ok) toast('导出没成功，先留着吧');
+        }},
+        { label:'不用导出，直接删掉', danger:true, fn:async function(){
+            const r2=await evict(c.bookId,true);
+            if(r2.out.length) toast('「'+(r2.out[0].title||'')+'」已删除');
+        }},
+        { label:'先放着（稿箱暂时多一章）', fn:function(){ goBook(); }}
+      ]);
+      return;
+    }
+    if(r.out.length){
+      toast('已定稿；稿箱满，「'+(r.out[0].title||'最早那章')+'」已顶出并删除');
+    } else {
+      toast('已定稿，进稿箱了');
+    }
+    sheet('定稿完成', [
+      { label:'现在导出这章 txt', fn:function(){ exportChapter(); } },
+      { label:'先不导，回目录', fn:function(){ goBook(); } }
+    ]);
+  }
+
+  async function evict(bookId,force){
+    const size=boxSize();
+    const box=boxOf(bookId);
+    const out=[]; let blocked=null;
+    while(box.length>size){
+      const c=box[0];
+      if(!force && !c.exportedAt && !c.sentAt){ blocked=c; break; }
+      box.shift();
+      delete S.chapters[c.id];
+      try{ await sDel('chapters',c.id,'evict'); }catch(e){}
+      try{ await sDel('meta',histKeyOf(c.id)); }catch(e){}
+      await logEvicted(c);
+      out.push(c);
+    }
+    return { out:out, blocked:blocked };
+  }
+
+  // v1.1：被顶出稿箱的章留一条记录，别让它无声消失
+  async function logEvicted(c){
+    try{
+      const cur=await sGet('meta','evicted');
+      const arr=(cur&&Array.isArray(cur.v))?cur.v:[];
+      arr.push({ id:c.id, bookId:c.bookId, title:c.title||'未命名', at:Date.now(),
+        exportedAt:c.exportedAt||null, sentAt:c.sentAt||null });
+      while(arr.length>30) arr.shift();
+      await sPut('meta',{k:'evicted', v:arr});
+      S.evicted=arr;
+    }catch(e){}
+  }
+  function evictedOf(bookId){
+    return (S.evicted||[]).filter(function(x){ return x.bookId===bookId; });
+  }
+  function showEvicted(b){
+    const arr=evictedOf(b.id);
+    if(!arr.length) return toast('没有记录');
+    const acts=arr.slice().reverse().map(function(x){
+      return { label:(x.title||'未命名')+' · '+fmtTime(x.at), fn:function(){
+        toast(x.exportedAt?(x.sentAt?'导出过，也发过工作区':'只下载过 txt，没发工作区'):'没导出过就被顶掉了');
+      }};
+    });
+    sheet('已顶出（'+arr.length+'）',acts);
+  }
+
+  async function unfinalize(id){
+    const c=S.chapters[id]; if(!c||c.status!=='done') return;
+    if(!confirm('把「'+(c.title||'未命名')+'」退回草稿？它会离开稿箱，可以重新改。')) return;
+    c.status='draft'; c.finalizedAt=null; c.updatedAt=Date.now();
+    await sPut('chapters',c);
+    renderBook();
+    if(S.chId===id){ $('#btnFinal').textContent='定稿'; $('#btnFinal').classList.remove('ghost'); }
+    toast('已退回草稿');
+  }
+
+  // ---------------- 菜单 ----------------
+  function sheet(title,actions){
+    const mask=document.createElement('div'); mask.className='mask';
+    const box=document.createElement('div'); box.className='sheet';
+    box.innerHTML='<div class="sh">'+esc(title)+'</div>';
+    function close(){ mask.remove(); }
+    actions.concat([{label:'取消',fn:null}]).forEach(function(a){
+      const b=document.createElement('button');
+      b.textContent=a.label;
+      if(a.danger) b.className='danger';
+      b.addEventListener('click',function(){ close(); if(a.fn) a.fn(); });
+      box.appendChild(b);
+    });
+    mask.appendChild(box);
+    mask.addEventListener('click',function(e){ if(e.target===mask) close(); });
+    document.body.appendChild(mask);
+  }
+
+  function cleanBookTitle(title){
+    return String(title||'未命名')
+      .replace(/[《》]/g,'')
+      .replace(/[\\/:*?"<>|]/g,'')
+      .trim()||'未命名';
+  }
+  function bookFolderName(bOrTitle){
+    const raw = (bOrTitle && typeof bOrTitle === 'object') ? bOrTitle.title : bOrTitle;
+    return '《'+cleanBookTitle(raw)+'》';
+  }
+  function displayDirOf(b){
+    return '工作区/'+bookFolderName(b)+'/';
+  }
+  async function pickWorkspaceDir(){
+    if(!hasNativeBridge() && !window.__WRITER_BRIDGE__){
+      toast('当前为网页预览模式，请在 Android 版中选择工作区目录');
+      return false;
+    }
+    try{
+      const r=await bridgeCall('pickWorkspaceDir',{});
+      X.wsConnected=!!(r&&r.connected);
+      X.wsLabel=(r&&r.label)||'';
+      renderWsBar();
+      if(S.bookId) renderBook();
+      if(r && r.restrictedRoot){
+        showAlertDialog('请选子文件夹', r.msg || '系统限制不能直接授权「下载(Download)」或存储根目录，请在其中新建并选择一个子文件夹（如 Download/写作台）。', '知道了');
+        return false;
+      }
+      if(X.wsConnected){
+        toast('工作区已连接'+(X.wsLabel?'：'+X.wsLabel:''));
+        scheduleAutoBackup();
+        return true;
+      }else{
+        toast('未授予工作区目录权限');
+        return false;
+      }
+    }catch(e){
+      toast('选择工作区失败');
+      return false;
+    }
+  }
+  function editDir(b){
+    const rel=displayDirOf(b);
+    const acts=[];
+    if(X.wsConnected){
+      acts.push({ label:'当前目录：'+rel+'（点击切换授权根）', fn:function(){ pickWorkspaceDir(); }});
+    }else{
+      acts.push({ label:'授权工作区目录（未连接）', fn:function(){ pickWorkspaceDir(); }});
+    }
+    sheet('工作区目录（'+rel+'）', acts);
+  }
+  async function openRecycleBin(){
+    try{
+      const res=await bridgeCall('listRecycle',{});
+      const bks=(res&&res.books)||[];
+      const chs=(res&&res.chapters)||[];
+      S.recycleCount=bks.length+chs.length;
+      renderWsBar();
+      if(!bks.length && !chs.length){ return toast('回收站是空的'); }
+      const acts=[];
+      bks.forEach(function(b){
+        const cntLabel = typeof b.chapterCount==='number' ? (' · '+b.chapterCount+' 章') : '';
+        acts.push({ label:'[书] '+(b.title||'未命名')+'（删于 '+fmtTime(b.deletedAt)+cntLabel+'）', fn:function(){
+          sheet('回收站：《'+(b.title||'未命名')+'》',[
+            { label:'恢复这本书', fn:async function(){
+                await bridgeCall('restoreRecycle',{ kind:'book', id:b.id });
+                await reloadLibraryFromStore();
+                toast('已恢复《'+(b.title||'未命名')+'》');
+            }},
+            { label:'彻底删除', danger:true, fn:async function(){
+                if(!confirm('彻底删除《'+(b.title||'未命名')+'》？不可恢复。')) return;
+                await bridgeCall('purgeRecycle',{ kind:'book', id:b.id });
+                await reloadLibraryFromStore();
+                toast('已彻底删除');
+            }}
+          ]);
+        }});
+      });
+      chs.forEach(function(c){
+        const why=c.deleteReason==='evict'?'顶出':'删除';
+        acts.push({ label:'[章·'+why+'] '+(c.title||'未命名')+'（'+fmtTime(c.deletedAt)+'）', fn:function(){
+          sheet('回收站：'+(c.title||'未命名'),[
+            { label:'恢复这章', fn:async function(){
+                await bridgeCall('restoreRecycle',{ kind:'chapter', id:c.id });
+                await reloadLibraryFromStore();
+                toast('已恢复「'+(c.title||'未命名')+'」');
+            }},
+            { label:'彻底删除', danger:true, fn:async function(){
+                if(!confirm('彻底删除「'+(c.title||'未命名')+'」？不可恢复。')) return;
+                await bridgeCall('purgeRecycle',{ kind:'chapter', id:c.id });
+                await reloadLibraryFromStore();
+                toast('已彻底删除');
+            }}
+          ]);
+        }});
+      });
+      sheet('回收站（仅放软删除项，不占稿箱名额）', acts);
+    }catch(e){
+      toast('读取回收站失败');
+    }
+  }
+
+  function bookMenu(id){
+    const b=S.books.filter(function(x){ return x.id===id; })[0];
+    if(!b) return;
+    sheet(b.title,[
+      { label:'改名', fn:function(){
+          const t=prompt('新的书名',b.title);
+          if(t&&t.trim()){ b.title=t.trim(); b.updatedAt=Date.now(); sPut('books',b); renderShelf(); }
+      }},
+      { label:'工作区目录', fn:function(){ editDir(b); }},
+      { label:'把整本发到工作区', fn:function(){ sendBookToWorkspace(b); }},
+      { label:'导入 txt 文件（从副机带回的）', fn:function(){ $('#fileTxt').click(); }},
+      { label:'导出稿箱 txt', fn:function(){ exportBox(b); }},
+      { label:'导出整本 Word（.docx）', fn:function(){ exportDocxBook(b); }},
+      { label:'导出整本 JSON', fn:function(){ exportBookJSON(b); }},
+      { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
+      { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
+      { label:'删除这本书（移入回收站）', danger:true, fn:async function(){
+          if(!confirm('删除《'+b.title+'》？将先移入回收站保留，可从回收站恢复。')) return;
+          clearTimeout(bookTitleIn._t);
+          Object.keys(S.chapters).forEach(function(k){
+            if(S.chapters[k].bookId===b.id){ delete S.chapters[k]; }
+          });
+          S.books=S.books.filter(function(x){ return x.id!==b.id; });
+          await sDel('books',b.id,'user');
+          S.bookId=null; S.chId=null;
+          toast('已移入回收站');
+          goShelf();
+      }}
+    ]);
+  }
+
+  function chMenu(id){
+    const c=S.chapters[id]; if(!c) return;
+    const list=chaptersOf(c.bookId);
+    const idx=list.findIndex(function(x){ return x.id===id; });
+    const acts=[];
+    acts.push({ label:'改名', fn:async function(){
+      const t=prompt('新的章节标题',c.title||'');
+      if(t&&t.trim()){ c.title=t.trim(); await sPut('chapters',c); renderBook(); }
+    }});
+    if(c.status==='done'){
+      acts.push({ label:'退回草稿', fn:function(){ unfinalize(id); }});
+    } else {
+      acts.push({ label:'去定稿', fn:function(){ openChapter(id); }});
+    }
+    acts.push({ label:'导出这章 txt', fn:function(){ exportById(id); }});
+    acts.push({ label:'上移', fn:async function(){
+      if(idx<=0) return toast('已经是最前了');
+      const prev=list[idx-1], t=prev.seq;
+      prev.seq=c.seq; c.seq=t;
+      await sPut('chapters',prev); await sPut('chapters',c); renderBook();
+    }});
+    acts.push({ label:'下移', fn:async function(){
+      if(idx>=list.length-1) return toast('已经是最后一章');
+      const next=list[idx+1], t=next.seq;
+      next.seq=c.seq; c.seq=t;
+      await sPut('chapters',next); await sPut('chapters',c); renderBook();
+    }});
+    acts.push({ label:'删除（移入回收站）', danger:true, fn:async function(){
+      if(!confirm('删除「'+(c.title||'未命名')+'」？将先移入回收站保留，不占稿箱名额。')) return;
+      delete S.chapters[id]; await sDel('chapters',id,'user');
+      renderBook(); toast('已移入回收站');
+    }});
+    sheet(c.title||'未命名',acts);
+  }
+
+  // ---------------- 新建 ----------------
+  async function newBook(){
+    const t=prompt('书名','新书');
+    if(t===null) return;
+    const nt=(t||'').trim()||'未命名';
+    const b={ id:uid(), title:nt, createdAt:Date.now(), updatedAt:Date.now(), dir:defDir(nt) };
+    S.books.push(b); await sPut('books',b);
+    renderShelf(); await openBook(b.id);
+    toast('建好了，点「+ 章」开写');
+  }
+
+  async function newChapter(){
+    const b=S.books.filter(function(x){ return x.id===S.bookId; })[0];
+    if(!b) return;
+    const df=draftOf(S.bookId);
+    if(df.length){
+      toast('「'+(df[0].title||'未命名')+'」还没定稿，先给它定稿才能开新章');
+      sheet('还有草稿没定稿', [
+        { label:'去处理「'+(df[0].title||'未命名')+'」', fn:function(){ openChapter(df[0].id); } },
+        { label:'知道了', fn:null }
+      ]);
+      return;
+    }
+    const chs=chaptersOf(S.bookId);
+    const maxSeq=chs.reduce(function(m,c){ return Math.max(m,c.seq||0); },0);
+    const c={ id:uid(), bookId:S.bookId, title:'第'+(maxSeq+1)+'章', content:'\u3000\u3000',
+      seq:maxSeq+1, status:'draft', updatedAt:Date.now(), finalizedAt:null };
+    S.chapters[c.id]=c; await sPut('chapters',c);
+    b.updatedAt=Date.now(); await sPut('books',b);
+    await openChapter(c.id);
+  }
+
+  // ---------------- 两条通道 ----------------
+  function defDir(title){
+    return '/sdcard/'+bookFolderName(title)+'/';
+  }
+  async function toggleLandscape(){
+    const next = !window.__wcLandscape;
+    if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+      try{
+        await bridgeCall('setLandscape', { landscape:next });
+        window.__wcLandscape = next;
+        setTimeout(ensureCaretVisible, 160);
+        toast(next ? '已切换横屏，再点一次退出' : '已退出横屏');
+        return;
+      }catch(e){}
+    }
+    try{
+      if(window.__wcLandscape){
+        if(screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+        window.__wcLandscape=false;
+        if(document.exitFullscreen) await document.exitFullscreen();
+        toast('已退出横屏');
+        return;
+      }
+      if(screen.orientation && screen.orientation.lock){
+        if(!document.fullscreenElement && document.documentElement.requestFullscreen){
+          await document.documentElement.requestFullscreen();
+        }
+        await screen.orientation.lock('landscape');
+        window.__wcLandscape=true;
+        toast('已横屏');
+        return;
+      }
+    }catch(e){}
+    toast('请直接旋转手机屏幕');
+  }
+  function toggleFull(){
+    if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+      bridgeCall('setFullscreen', { fullscreen:!window.__wcFull }).then(function(){
+        window.__wcFull = !window.__wcFull;
+      }).catch(function(){});
+      return;
+    }
+    try{
+      if(!document.fullscreenElement) document.documentElement.requestFullscreen();
+      else document.exitFullscreen();
+    }catch(e){}
+  }
+  async function writeOrOfferDownload(book, fileName, mime, payloadOrBlob, opts){
+    opts = opts || {};
+    const folder = bookFolderName(book);
+    const displayTarget = (book ? displayDirOf(book) : '工作区/') + fileName;
+    const isTxt = /^text\/plain/.test(mime || '');
+    const needBom = isTxt && !opts.noBom;
+
+    async function doDownloadFallback(){
+      if(payloadOrBlob instanceof Blob){
+        const ok = await saveBlob(fileName, payloadOrBlob);
+        if(ok) toast('已保存到 Download/' + fileName);
+        return ok ? 'download' : false;
+      }
+      const ok = await download(fileName, payloadOrBlob, mime, !needBom);
+      if(ok) toast('已保存到 Download/' + fileName);
+      return ok ? 'download' : false;
+    }
+
+    if(!(hasNativeBridge() || window.__WRITER_BRIDGE__)){
+      return doDownloadFallback();
+    }
+
+    async function tryWorkspace(){
+      if(payloadOrBlob instanceof Blob){
+        const buf=await payloadOrBlob.arrayBuffer();
+        const b64=bytesToBase64(new Uint8Array(buf));
+        return bridgeCall('writeWorkspace',{ bookFolder:folder, fileName:fileName, mime:payloadOrBlob.type||mime, base64:b64 });
+      }
+      return bridgeCall('writeWorkspace',{ bookFolder:folder, fileName:fileName, mime:mime||'text/plain', text:String(payloadOrBlob||''), addBom:needBom });
+    }
+
+    try{
+      const j = await tryWorkspace();
+      if(j && j.ok){
+        X.wsConnected=true; renderWsBar(); if(S.bookId) renderBook();
+        toast('已写入 ' + displayTarget + (opts.suffixMsg || ''));
+        return 'workspace';
+      }
+      if(j && j.notConnected){ X.wsConnected=false; renderWsBar(); if(S.bookId) renderBook(); }
+    }catch(e){}
+
+    return new Promise(function(resolve){
+      sheet(X.wsConnected?'写入工作区失败':'工作区未连接或授权已失效', [
+        { label:'授权工作区目录并写入（推荐）', fn:async function(){
+            if(await pickWorkspaceDir()){
+              const r = await writeOrOfferDownload(book, fileName, mime, payloadOrBlob, opts);
+              resolve(r);
+            }else{
+              resolve(false);
+            }
+        }},
+        { label:'改保存到 Download 目录', fn:async function(){
+            resolve(await doDownloadFallback());
+        }},
+        { label:'取消', fn:function(){ resolve(false); }}
+      ]);
+    });
+  }
+  async function sendToWorkspace(id){
+    const c=S.chapters[id]; if(!c) return false;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const text=(S.chId===id&&(ed.value||'').trim())?ed.value:(c.content||'');
+    if(!text.trim()){ toast('这章还是空的'); return false; }
+    const title=c.title||'未命名';
+    const fname=safeName(title)+'.txt';
+    const body='#'+title+'\n\n'+indentText(text);
+    const dest=await writeOrOfferDownload(b, fname, 'text/plain', body, {});
+    if(!dest) return false;
+    const now=Date.now();
+    if(dest==='workspace') c.sentAt=now;
+    c.exportedAt=now;
+    try{ await sPut('chapters',c); }catch(e){}
+    return true;
+  }
+  function exportToFeishu(id){
+    const c=S.chapters[id]; if(!c) return;
+    if(c.status!=='done'){ toast('草稿不能进飞书，先点「定稿」'); return; }
+    exportDocx(id);
+  }
+  async function sendBookToWorkspace(b){
+    const chs=chaptersOf(b.id);
+    if(!chs.length) return toast('这本还是空的');
+    const fname=safeName(b.title)+'_全书.txt';
+    const text=chs.map(function(c){
+      return '#'+(c.title||'')+'\n\n'+indentText(c.content||'')+'\n';
+    }).join('\n\n');
+    const dest=await writeOrOfferDownload(b, fname, 'text/plain', text, { suffixMsg:'（'+chs.length+' 章）' });
+    if(!dest) return;
+    const now=Date.now();
+    for(const c of chs){
+      if(dest==='workspace') c.sentAt=now;
+      c.exportedAt=now;
+      try{ await sPut('chapters',c); }catch(e){}
+    }
+  }
+
+
+  // ---------------- Word 导出 ----------------
+  let _crcT=null;
+  function crcTable(){
+    const t=new Uint32Array(256);
+    for(let n=0;n<256;n++){
+      let c=n;
+      for(let k=0;k<8;k++) c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);
+      t[n]=c>>>0;
+    }
+    return t;
+  }
+  function crc32(u8){
+    if(!_crcT) _crcT=crcTable();
+    let c=0xFFFFFFFF;
+    for(let i=0;i<u8.length;i++) c=_crcT[(c^u8[i])&0xFF]^(c>>>8);
+    return (c^0xFFFFFFFF)>>>0;
+  }
+  function u16(v){ return [v&0xFF,(v>>>8)&0xFF]; }
+  function u32(v){ return [v&0xFF,(v>>>8)&0xFF,(v>>>16)&0xFF,(v>>>24)&0xFF]; }
+
+  function zipStore(entries){
+    const parts=[], central=[];
+    let offset=0;
+    const d=new Date();
+    const dosTime=((d.getHours()<<11)|(d.getMinutes()<<5)|Math.floor(d.getSeconds()/2))&0xFFFF;
+    const dosDate=(((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate())&0xFFFF;
+
+    entries.forEach(function(e){
+      const nameBytes=e.nameBytes, data=e.data, crc=crc32(data);
+      const lh=[].concat(
+        u32(0x04034b50), u16(20), u16(0x0800), u16(0),
+        u16(dosTime), u16(dosDate), u32(crc),
+        u32(data.length), u32(data.length),
+        u16(nameBytes.length), u16(0)
+      );
+      const localHeader=new Uint8Array(lh);
+      parts.push(localHeader, nameBytes, data);
+
+      const cd=[].concat(
+        u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0),
+        u16(dosTime), u16(dosDate), u32(crc),
+        u32(data.length), u32(data.length),
+        u16(nameBytes.length), u16(0), u16(0),
+        u16(0), u16(0), u32(0), u32(offset)
+      );
+      central.push(new Uint8Array(cd), nameBytes);
+
+      offset += localHeader.length + nameBytes.length + data.length;
+    });
+
+    let cdSize=0;
+    central.forEach(function(c){ cdSize+=c.length; });
+    const eocd=new Uint8Array([].concat(
+      u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length),
+      u32(cdSize), u32(offset), u16(0)
+    ));
+
+    const out=new Uint8Array(offset+cdSize+eocd.length);
+    let p2=0;
+    parts.forEach(function(c){ out.set(c,p2); p2+=c.length; });
+    central.forEach(function(c){ out.set(c,p2); p2+=c.length; });
+    out.set(eocd,p2);
+    return out;
+  }
+
+  function xmlEsc(t){
+    return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;');
+  }
+
+  function buildDocx(title, content){
+    const enc=new TextEncoder();
+    const paras=String(content||'').replace(/\r\n/g,'\n').split('\n').map(function(line){
+      if(line.trim()==='') return '<w:p/>';
+      return '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr>'+
+        '<w:r><w:rPr><w:rFonts w:ascii="宋体" w:eastAsia="宋体" w:hAnsi="宋体"/>'+
+        '<w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>'+
+        '<w:t xml:space="preserve">'+xmlEsc(line)+'</w:t></w:r></w:p>';
+    }).join('');
+    const head='<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/>'+
+      '<w:spacing w:before="240" w:after="360"/></w:pPr>'+
+      '<w:r><w:rPr><w:rFonts w:ascii="黑体" w:eastAsia="黑体" w:hAnsi="黑体"/>'+
+      '<w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>'+
+      '<w:t xml:space="preserve">'+xmlEsc(title)+'</w:t></w:r></w:p>';
+
+    const doc='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'+
+      '<w:body>'+head+paras+
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'+
+      '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '+
+      'w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>'+
+      '</w:body></w:document>';
+
+    const rels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+      '<Relationship Id="rId1" '+
+      'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '+
+      'Target="word/document.xml"/></Relationships>';
+
+    const types='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'+
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'+
+      '<Default Extension="xml" ContentType="application/xml"/>'+
+      '<Override PartName="/word/document.xml" '+
+      'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'+
+      '<Override PartName="/word/styles.xml" '+
+      'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'+
+      '</Types>';
+
+    const styles='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'+
+      '<w:docDefaults>'+
+        '<w:rPrDefault><w:rPr>'+
+          '<w:rFonts w:ascii="宋体" w:eastAsia="宋体" w:hAnsi="宋体" w:cs="宋体"/>'+
+          '<w:sz w:val="24"/><w:szCs w:val="24"/>'+
+          '<w:lang w:val="en-US" w:eastAsia="zh-CN"/>'+
+        '</w:rPr></w:rPrDefault>'+
+        '<w:pPrDefault><w:pPr>'+
+          '<w:spacing w:line="360" w:lineRule="auto"/>'+
+          '<w:jc w:val="both"/>'+
+        '</w:pPr></w:pPrDefault>'+
+      '</w:docDefaults>'+
+      '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'+
+        '<w:name w:val="Normal"/><w:qFormat/>'+
+      '</w:style>'+
+      '<w:style w:type="paragraph" w:styleId="Heading1">'+
+        '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'+
+        '<w:qFormat/><w:uiPriority w:val="9"/><w:outlineLvl w:val="0"/>'+
+        '<w:pPr><w:jc w:val="center"/><w:spacing w:before="240" w:after="360"/><w:outlineLvl w:val="0"/></w:pPr>'+
+        '<w:rPr><w:rFonts w:ascii="黑体" w:eastAsia="黑体" w:hAnsi="黑体"/>'+
+        '<w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>'+
+      '</w:style>'+
+      '</w:styles>';
+
+    const relsDoc='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+      '<Relationship Id="rId1" '+
+      'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '+
+      'Target="styles.xml"/></Relationships>';
+
+    const entries=[
+      { name:'[Content_Types].xml', nameBytes:enc.encode('[Content_Types].xml'), data:enc.encode(types) },
+      { name:'_rels/.rels', nameBytes:enc.encode('_rels/.rels'), data:enc.encode(rels) },
+      { name:'word/document.xml', nameBytes:enc.encode('word/document.xml'), data:enc.encode(doc) },
+      { name:'word/styles.xml', nameBytes:enc.encode('word/styles.xml'), data:enc.encode(styles) },
+      { name:'word/_rels/document.xml.rels', nameBytes:enc.encode('word/_rels/document.xml.rels'), data:enc.encode(relsDoc) }
+    ];
+    const zip=zipStore(entries);
+    return new Blob([zip], { type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  }
+
+  function bytesToBase64(u8){
+    let bin='';
+    const step=0x8000;
+    for(let i=0;i<u8.length;i+=step){
+      bin+=String.fromCharCode.apply(null, u8.subarray(i,i+step));
+    }
+    return btoa(bin);
+  }
+  async function saveBlob(name, blob){
+    if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+      try{
+        const buf=await blob.arrayBuffer();
+        const b64=bytesToBase64(new Uint8Array(buf));
+        const r=await bridgeCall('exportDownload',{ name:name, mime:blob.type||'application/octet-stream', base64:b64 });
+        if(r && r.ok) return true;
+        toast('导出到 Download 失败：'+((r&&r.msg)||'未知错误'));
+        return false;
+      }catch(e){ toast('导出失败'); return false; }
+    }
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download=name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ a.remove(); URL.revokeObjectURL(url); },1200);
+    return true;
+  }
+
+  async function exportDocx(id){
+    const c=S.chapters[id]; if(!c) return false;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const body=(S.chId===id&&(ed.value||'').trim())?ed.value:(c.content||'');
+    if(!body.trim()){ toast('这章还是空的'); return false; }
+    const name=safeName(c.title||'未命名');
+    const blob=buildDocx(c.title||'未命名', indentText(body));
+    const dest=await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, {});
+    if(!dest) return false;
+    const now=Date.now();
+    c.exportedAt=now;
+    if(dest==='workspace') c.sentAt=now;
+    try{ await sPut('chapters',c); }catch(e){}
+    return true;
+  }
+
+  async function exportDocxBook(b){
+    const chs=chaptersOf(b.id);
+    if(!chs.length) return toast('这本还是空的');
+    const text=chs.map(function(c){ return (c.title||'')+'\n'+indentText(c.content||''); }).join('\n\n');
+    const name=safeName(b.title);
+    const blob=buildDocx(b.title, text);
+    await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, { suffixMsg:'（'+chs.length+' 章）' });
+  }
+
+  // ---------------- 导出 ----------------
+  async function download(name,text,mime,noBom){
+    const withBom=!noBom && /^text\/plain/.test(mime||'text/plain');
+    const m=(mime||'text/plain')+';charset=utf-8';
+    const blob=new Blob([withBom?'\ufeff':'',text],{ type:m });
+    return saveBlob(name, blob);
+  }
+  function safeName(s){ return String(s).replace(/[\\/:*?"<>|\s]/g,'').slice(0,40)||'未命名'; }
+
+  async function exportChapter(){
+    if(!S.chId) return false;
+    return exportById(S.chId);
+  }
+  async function exportById(id){
+    const c=S.chapters[id]; if(!c) return false;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const body=(S.chId===id&&(ed.value||'').trim())?ed.value:(c.content||'');
+    if(!body.trim()){ toast('这章还是空的'); return false; }
+    const name=safeName(c.title||'未命名');
+    const content='#'+(c.title||'')+'\n\n'+indentText(body);
+    const dest=await writeOrOfferDownload(b, name+'.txt', 'text/plain', content, {});
+    if(!dest) return false;
+    const now=Date.now();
+    c.exportedAt=now;
+    if(dest==='workspace') c.sentAt=now;
+    try{ await sPut('chapters',c); }catch(e){}
+    return true;
+  }
+  async function exportBox(b){
+    const box=boxOf(b.id);
+    if(!box.length) return toast('稿箱是空的');
+    const text=box.map(function(c){
+      return '#'+(c.title||'')+'\n\n'+indentText(c.content||'')+'\n';
+    }).join('\n\n');
+    const name=safeName(b.title)+'_稿箱';
+    const dest=await writeOrOfferDownload(b, name+'.txt', 'text/plain', text, { suffixMsg:'（'+box.length+' 章）' });
+    if(!dest) return;
+    const now=Date.now();
+    for(const c of box){
+      c.exportedAt=now;
+      if(dest==='workspace') c.sentAt=now;
+      try{ await sPut('chapters',c); }catch(e){}
+    }
+  }
+
+  // ---------------- JSON 导出/导入 ----------------
+  function chapterPayload(c,b){
+    return {
+      app:'写作台', schema:1, type:'chapter', exportedAt:Date.now(),
+      book:{ id:c.bookId, title:b?b.title:'' },
+      chapter:{
+        id:c.id, title:c.title||'', seq:c.seq||0, status:c.status||'draft',
+        content:(S.chId===c.id&&(ed.value||'').trim())?ed.value:(c.content||''),
+        updatedAt:c.updatedAt||0, finalizedAt:c.finalizedAt||0
+      }
+    };
+  }
+  async function exportChapterJSON(id){
+    const c=S.chapters[id]; if(!c) return;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const data=chapterPayload(c,b);
+    if(!(data.chapter.content||'').trim()) return toast('这章还是空的');
+    const name=safeName(c.title||'未命名');
+    const dest=await writeOrOfferDownload(b, name+'.json', 'application/json', JSON.stringify(data,null,1), { noBom:true });
+    if(!dest) return;
+    const now=Date.now();
+    c.exportedAt=now;
+    if(dest==='workspace') c.sentAt=now;
+    try{ await sPut('chapters',c); }catch(e){}
+  }
+  async function exportBookJSON(b){
+    const chs=chaptersOf(b.id);
+    if(!chs.length) return toast('这本还是空的');
+    const data={
+      app:'写作台', schema:1, type:'book', exportedAt:Date.now(),
+      book:{ id:b.id, title:b.title, createdAt:b.createdAt||0, updatedAt:b.updatedAt||0 },
+      chapters:chs.map(function(c){
+        return { id:c.id, title:c.title||'', seq:c.seq||0, status:c.status||'draft',
+          content:c.content||'', updatedAt:c.updatedAt||0, finalizedAt:c.finalizedAt||0 };
+      })
+    };
+    const name=safeName(b.title);
+    await writeOrOfferDownload(b, name+'.json', 'application/json', JSON.stringify(data,null,1), { noBom:true, suffixMsg:'（'+chs.length+' 章）' });
+  }
+
+  async function importJSONFile(f){
+    let raw='';
+    try{ raw=await f.text(); }catch(e){ return toast('这个文件读不出来'); }
+    raw=raw.replace(/^\ufeff/,'');
+    let d;
+    try{ d=JSON.parse(raw); }catch(e){ return toast('这不是 JSON'); }
+    if(!d||!d.type) return toast('不认识这种 JSON');
+
+    if(d.type==='chapter'){
+      if(!S.bookId) return toast('先进一本书');
+      const c=d.chapter||{};
+      if(!(c.content||'').trim()) return toast('这章没有正文');
+      const chs=chaptersOf(S.bookId);
+      const maxSeq=chs.reduce(function(m,x){ return Math.max(m,x.seq||0); },0);
+      const nc={ id:uid(), bookId:S.bookId,
+        title:(c.title||('第'+(maxSeq+1)+'章')).trim(), content:c.content,
+        seq:maxSeq+1, status:'draft', updatedAt:Date.now(), finalizedAt:null };
+      S.chapters[nc.id]=nc; await sPut('chapters',nc);
+      renderBook(); await openChapter(nc.id);
+      toast('导入 1 章：'+nc.title);
+      return;
+    }
+
+    if(d.type==='book'){
+      const bt=((d.book&&d.book.title)||'导入的书').trim()||'导入的书';
+      const nb={ id:uid(), title:bt, createdAt:Date.now(), updatedAt:Date.now(), dir:defDir(bt) };
+      S.books.push(nb); await sPut('books',nb);
+      let n=0;
+      for(const c of (d.chapters||[])){
+        const nc={ id:uid(), bookId:nb.id, title:c.title||'', content:c.content||'',
+          seq:c.seq||(n+1), status:'draft', updatedAt:Date.now(), finalizedAt:null };
+        S.chapters[nc.id]=nc; await sPut('chapters',nc); n++;
+      }
+      renderShelf(); await openBook(nb.id);
+      toast('导入一本书：'+bt+'（'+n+' 章）');
+      return;
+    }
+    toast('不认识这种 JSON');
+  }
+
+  // ---------------- 备份 / 自动备份 / 追加合并导入 / 一键恢复 ----------------
+  function buildBackupPayload(){
+    return {
+      app:'写作台', version:3, schemaVersion:1, at:Date.now(),
+      books:S.books.slice(),
+      chapters:Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }),
+      cfg:S.cfg
+    };
+  }
+  async function backup(){
+    const data=buildBackupPayload();
+    const d=new Date(Date.now()+8*3600000), p=function(x){ return (x<10?'0':'')+x; };
+    const name='码字库备份_'+d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'_'+p(d.getUTCHours())+p(d.getUTCMinutes())+'.json';
+    const jsonText=JSON.stringify(data,null,1);
+    const ok = await download(name,jsonText,'application/json',true);
+    if(X.wsConnected) maybeAutoBackup(true);
+    if(ok!==false){
+      S.lastBackup=Date.now();
+      try{ await sPut('meta',{k:'lastBackup',v:S.lastBackup}); }catch(e){}
+      try{ const b=$('#btnBackup'); const dt=b&&b.querySelector('.dot'); if(dt) dt.remove(); }catch(e){}
+      try{ renderShelf(); }catch(e){}
+      toast('已备份到 Download，共 '+data.books.length+' 本'+(X.wsConnected?'（已同步工作区 _备份/）':''));
+    }
+  }
+  var _autoBakTimer=null;
+  function scheduleAutoBackup(){
+    clearTimeout(_autoBakTimer);
+    _autoBakTimer=setTimeout(function(){ maybeAutoBackup(false); }, 1500);
+  }
+  async function maybeAutoBackup(force){
+    if(!X.wsConnected || !S.books.length) return;
+    if(!hasNativeBridge() && !window.__WRITER_BRIDGE__) return;
+    try{
+      const ymd=todayYmdUtc8(Date.now());
+      const r=await bridgeCall('ensureDailyBackup', { ymd:ymd, force:!!force });
+      if(r && r.ok && r.wrote){
+        S.lastBackup=Date.now();
+        await sPut('meta',{k:'lastBackup',v:S.lastBackup});
+        const b=$('#btnBackup'); const dt=b&&b.querySelector('.dot'); if(dt) dt.remove();
+        renderShelf();
+      }else if(r && r.notConnected){
+        X.wsConnected=false; renderWsBar();
+      }
+    }catch(e){}
+  }
+
+  async function importBackupObject(data, opts){
+    opts = opts || {};
+    if(!data||!Array.isArray(data.books)||!Array.isArray(data.chapters)) return toast('不是有效的备份文件');
+    const cur={ at:Date.now(),
+      books:S.books.slice(),
+      chapters:Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }) };
+
+    // 先保存「回滚快照」；存不下就中止导入
+    try{
+      const ok=await sPut('meta',{ k:'importRollback', v:cur });
+      if(!ok) throw new Error('snapshot-failed');
+    }catch(e){
+      return toast('存不下回滚快照，已中止导入（现有内容一个字没动）');
+    }
+    S.rollback=cur; S.rollbackCount=cur.books.length;
+
+    const overwriteMode = !!opts.overwrite;
+    if(!opts.skipConfirm && cur.books.length>0){
+      const msg = overwriteMode
+        ? ('覆盖恢复会清空当前书架上的全部内容：\n将被替换：'+cur.books.length+' 本 / '+cur.chapters.length+' 章\n\n已存好「回滚快照」，确定覆盖恢复？')
+        : ('将把备份中的 '+data.books.length+' 本书 / '+data.chapters.length+' 章【追加合并】到当前书架。\n\n原有书库全部保留；同名书将自动加序号（如「书名 (2)」）。确定继续？');
+      if(!confirm(msg)){ toast('已取消'); return; }
+    }
+
+    try{
+      if(overwriteMode){
+        const r = await bridgeCall('replaceLibrary', { books:data.books, chapters:data.chapters });
+        if(!r || r.ok!==true) throw new Error('replace-failed');
+        S.books=data.books.map(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; return nb; });
+        S.chapters={};
+        data.chapters.forEach(function(c){ if(c && !c.deletedAt){ S.chapters[c.id]=c; } });
+        S.migrationDone=true; S.migrationSkipped=false;
+        await sPut('meta',{k:'migrationDone',v:true});
+        await sPut('meta',{k:'migrationSkipped',v:false});
+        if(data.cfg && !cur.books.length){
+          S.cfg=Object.assign({},DEF_CFG,data.cfg);
+          applyCfg(); await saveCfg();
+        }
+        S.bookId=null; S.chId=null;
+        renderShelf(); show(vShelf);
+        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+Object.keys(S.chapters).length+' 章。');
+        return;
+      }
+
+      // 追加合并模式（方案 A：同名书自动加序号，绝不覆盖现有书籍与章节）
+      const usedTitles = new Set(S.books.map(function(b){ return String((b&&b.title)||'').trim(); }));
+      const existingBookIds = new Set(S.books.map(function(b){ return b.id; }));
+      const existingChIds = new Set(Object.keys(S.chapters));
+      try{
+        const rec=await bridgeCall('listRecycle',{});
+        if(rec){
+          (rec.books||[]).forEach(function(b){ existingBookIds.add(b.id); });
+          (rec.chapters||[]).forEach(function(c){ existingChIds.add(c.id); });
+        }
+      }catch(e){}
+
+      const bookIdMap = {};
+      const addedBooks = [];
+      let renamedCount = 0;
+
+      data.books.forEach(function(ib){
+        if(!ib || ib.deletedAt) return;
+        const base = (String(ib.title||'未命名')).trim() || '未命名';
+        let finalTitle = base;
+        if(usedTitles.has(finalTitle)){
+          let idx=2;
+          while(usedTitles.has(base+' ('+idx+')')) idx++;
+          finalTitle = base+' ('+idx+')';
+          renamedCount++;
+        }
+        usedTitles.add(finalTitle);
+
+        let newBid = (ib.id && !existingBookIds.has(ib.id)) ? String(ib.id) : uid();
+        while(existingBookIds.has(newBid)) newBid = uid();
+        existingBookIds.add(newBid);
+        bookIdMap[ib.id] = newBid;
+
+        const nb = Object.assign({}, ib, { id:newBid, title:finalTitle, dir:defDir(finalTitle) });
+        delete nb.deletedAt; delete nb.deleteReason;
+        addedBooks.push(nb);
+      });
+
+      const addedChapters = [];
+      data.chapters.forEach(function(ic){
+        if(!ic || ic.deletedAt) return;
+        const mappedBookId = bookIdMap[ic.bookId];
+        if(!mappedBookId) return;
+        let newCid = (ic.id && !existingChIds.has(ic.id)) ? String(ic.id) : uid();
+        while(existingChIds.has(newCid)) newCid = uid();
+        existingChIds.add(newCid);
+
+        const nc = Object.assign({}, ic, { id:newCid, bookId:mappedBookId });
+        delete nc.deletedAt; delete nc.deleteReason;
+        addedChapters.push(nc);
+      });
+
+      const r = await bridgeCall('appendLibrary', { books:addedBooks, chapters:addedChapters });
+      if(!r || r.ok!==true) throw new Error('append-failed');
+
+      addedBooks.forEach(function(b){ S.books.push(b); });
+      addedChapters.forEach(function(c){ S.chapters[c.id]=c; });
+
+      S.migrationDone=true; S.migrationSkipped=false;
+      await sPut('meta',{k:'migrationDone',v:true});
+      await sPut('meta',{k:'migrationSkipped',v:false});
+      if(data.cfg && !cur.books.length){
+        S.cfg=Object.assign({},DEF_CFG,data.cfg);
+        applyCfg(); await saveCfg();
+      }
+      S.bookId=null; S.chId=null;
+      renderShelf(); show(vShelf);
+
+      const summary='已导入 '+addedBooks.length+' 本书 / '+addedChapters.length+' 章'+(renamedCount?'\n（其中 '+renamedCount+' 本同名书已自动加序号，原有书籍全部保留）':'');
+      showAlertDialog('导入完成', summary);
+    }catch(e){
+      toast('导入出错了 —— 现有数据如有异常可去「备份」→「回滚到导入前」');
+    }
+  }
+
+  async function importBackup(file){
+    let data;
+    try{ data=JSON.parse((await file.text()).replace(/^\ufeff/,'')); }
+    catch(e){ return toast('这个文件读不出来'); }
+    return importBackupObject(data, { skipConfirm: S.books.length === 0, overwrite: false });
+  }
+
+  async function openAutoBackupRestore(){
+    if(!X.wsConnected){
+      sheet('工作区未连接', [
+        { label:'先授权工作区目录（查看 _备份/）', fn:function(){ pickWorkspaceDir(); } },
+        { label:'改从手机文件选择备份 .json', fn:function(){ $('#fileImport').click(); } }
+      ]);
+      return;
+    }
+    try{
+      const r=await bridgeCall('listAutoBackups',{});
+      const files=(r&&r.files)||[];
+      if(!files.length){ return toast('工作区 _备份/ 里还没有自动备份文件'); }
+      const acts=files.map(function(f){
+        const kb=Math.max(1, Math.round((f.size||0)/1024));
+        return { label:f.name+'（'+kb+' KB）', fn:async function(){
+          const rd=await bridgeCall('readAutoBackup',{ name:f.name });
+          if(!rd || !rd.ok || !rd.text) return toast('读取自动备份失败');
+          let parsed;
+          try{ parsed=JSON.parse(String(rd.text).replace(/^\ufeff/,'')); }
+          catch(e){ return toast('备份文件损坏，无法解析'); }
+          sheet('选择恢复方式：'+f.name,[
+            { label:'追加合并到当前书架（保留现有书，同名加序号）', fn:function(){ importBackupObject(parsed,{ overwrite:false }); }},
+            { label:'覆盖恢复到此备份（先存回滚快照）', danger:true, fn:function(){ importBackupObject(parsed,{ overwrite:true }); }}
+          ]);
+        }};
+      });
+      sheet('从工作区自动备份恢复（_备份/）', acts);
+    }catch(e){
+      toast('读取自动备份列表失败');
+    }
+  }
+
+  async function rollbackImport(){
+    const snap=S.rollback;
+    if(!snap||!Array.isArray(snap.books)) return toast('没有可用的回滚快照');
+    if(!confirm('回滚到「导入前」的状态？当前书架内容会被替换掉。')) return;
+    try{
+      const r=await bridgeCall('replaceLibrary',{ books:snap.books, chapters:snap.chapters||[] });
+      if(!r || r.ok!==true) throw new Error('rollback-failed');
+      S.books=snap.books.slice(); S.chapters={};
+      (snap.chapters||[]).forEach(function(c){ S.chapters[c.id]=c; });
+      try{ await sDel('meta','importRollback'); }catch(e){}
+      S.rollback=null; S.rollbackCount=0;
+      S.bookId=null; S.chId=null;
+      renderShelf(); show(vShelf);
+      toast('已回滚到导入前');
+    }catch(e){ toast('回滚失败'); }
+  }
+
+  async function reloadLibraryFromStore(){
+    const snap=await bridgeCall('initSnapshot',{});
+    if(snap){
+      S.books=Array.isArray(snap.books)?snap.books:[];
+      S.chapters={};
+      (snap.chapters||[]).forEach(function(c){ if(c && !c.deletedAt) S.chapters[c.id]=c; });
+      S.recycleCount=Number(snap.recycleCount)||0;
+    }
+    if(currentView()==='book' && S.bookId) renderBook();
+    else renderShelf();
+  }
+
+  function openMigrationGuide(){
+    if(document.querySelector('#migModal')) return;
+    const mask=document.createElement('div'); mask.className='mask'; mask.id='migModal';
+    mask.style.alignItems='center'; mask.style.padding='16px';
+    const card=document.createElement('div'); card.className='modal-card';
+    card.innerHTML=
+      '<h3>旧数据迁移引导</h3>'+
+      '<p><b>第一步：</b>请先在旧浏览器打开「写作台」点击「备份」导出 .json 文件，切勿清理浏览器缓存或卸载旧入口。</p>'+
+      '<p class="hint">第二步：点击下面按钮选择刚导出的备份 .json（支持带 UTF-8 BOM 的旧备份）。采用追加合并，不覆盖当前书库。</p>'+
+      '<div class="btns">'+
+        '<button class="pri" id="migPickBtn">选择旧备份 .json 导入</button>'+
+        '<button id="migSkipBtn">跳过（先使用空书架）</button>'+
+      '</div>';
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    card.querySelector('#migPickBtn').addEventListener('click',function(){
+      mask.remove();
+      $('#fileImport').click();
+    });
+    card.querySelector('#migSkipBtn').addEventListener('click',async function(){
+      mask.remove();
+      S.migrationSkipped=true;
+      try{ await sPut('meta',{k:'migrationSkipped',v:true}); }catch(e){}
+      renderWsBar();
+    });
+  }
+
+  // ---------------- 设置面板 ----------------
+  function openSettings(){
+    const mask=document.createElement('div'); mask.className='mask';
+    const box=document.createElement('div'); box.className='sheet';
+    box.innerHTML=
+      '<div class="sh">设置</div>'+
+      '<div class="row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
+      '<div class="row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
+      '<div class="row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
+      '<div class="row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
+      '<div class="row"><label>字体</label><select id="pFf">'+
+        '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
+      '</select></div>'+
+      '<div class="row"><label>稿箱上限</label><input id="pBox" type="number" min="1" max="20" step="1"><span style="color:var(--sub);font-size:12px">章</span></div>'+
+      '<div class="foot"><button id="pExp">导出本章</button><button id="pFull">横屏</button><button id="pClose" class="pri">收起</button></div>';
+    mask.appendChild(box); document.body.appendChild(mask);
+    box.addEventListener('click',function(e){ e.stopPropagation(); });
+    mask.addEventListener('click',function(){ mask.remove(); });
+
+    const fs=box.querySelector('#pFs'), lh=box.querySelector('#pLh'), mw=box.querySelector('#pMw'),
+          ffsl=box.querySelector('#pFf'), swBox=box.querySelector('#pSw'), pBox=box.querySelector('#pBox');
+    fs.value=S.cfg.fs; box.querySelector('#pFsv').textContent=S.cfg.fs;
+    lh.value=Math.round(S.cfg.lh*10); box.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1);
+    mw.value=S.cfg.mw; box.querySelector('#pMwv').textContent=S.cfg.mw;
+    ffsl.value=S.cfg.font; pBox.value=boxSize();
+
+    THEMES.forEach(function(t){
+      const i=document.createElement('i');
+      i.dataset.id=t.id; i.style.background=t.bg;
+      if(t.id===S.cfg.theme) i.className='on';
+      i.addEventListener('click',function(){
+        S.cfg.theme=t.id;
+        Array.prototype.forEach.call(swBox.children,function(x){ x.className=x.dataset.id===t.id?'on':''; });
+        applyCfg(); saveCfg();
+      });
+      swBox.appendChild(i);
+    });
+
+    fs.addEventListener('input',function(){ S.cfg.fs=+this.value; box.querySelector('#pFsv').textContent=this.value; applyCfg(); saveCfg(); });
+    lh.addEventListener('input',function(){ S.cfg.lh=(+this.value)/10; box.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1); applyCfg(); saveCfg(); });
+    mw.addEventListener('input',function(){ S.cfg.mw=+this.value; box.querySelector('#pMwv').textContent=this.value; applyCfg(); saveCfg(); });
+    ffsl.addEventListener('change',function(){ S.cfg.font=this.value; applyCfg(); saveCfg(); });
+    pBox.addEventListener('change',function(){
+      let v=parseInt(this.value,10); if(isNaN(v)) v=5;
+      v=Math.max(1,Math.min(20,v));
+      this.value=v; S.cfg.boxSize=v; saveCfg(); toast('稿箱上限改为 '+v+' 章');
+    });
+    box.querySelector('#pExp').addEventListener('click',function(){ mask.remove(); exportChapter(); });
+    box.querySelector('#pFull').addEventListener('click',function(){
+      mask.remove();
+      toggleLandscape();
+    });
+    box.querySelector('#pClose').addEventListener('click',function(){ mask.remove(); });
+  }
+
+  // ---------------- 事件 ----------------
+  $('#btnNewBook').addEventListener('click',newBook);
+  $('#btnToShelf').addEventListener('click',goShelf);
+  $('#btnToBook').addEventListener('click',goBook);
+  $('#btnNewCh').addEventListener('click',newChapter);
+  $('#btnMore').addEventListener('click',function(){
+    const c=S.chapters[S.chId];
+    if(!c) return;
+    sheet(c.title||'未命名',[
+      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }},
+      { label:'导出给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
+      { label:'直接导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
+      { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
+      { label:'横屏（全屏＋转横）', fn:toggleLandscape },
+      { label:'显示设置', fn:openSettings },
+      { label:'全屏', fn:toggleFull }
+    ]);
+  });
+  $('#btnFinal').addEventListener('click',finalize);
+  $('#btnUndo').addEventListener('click',doUndo);
+  $('#btnRedo').addEventListener('click',doRedo);
+  $('#btnBookMore').addEventListener('click',function(){ if(S.bookId) bookMenu(S.bookId); });
+  $('#btnBackup').addEventListener('click',function(){
+    const acts=[
+      { label:'导出备份到 Download（整个书架）', fn:backup },
+      { label:'从工作区自动备份恢复（_备份/）', fn:openAutoBackupRestore },
+      { label:'从本地 .json 追加导入合并', fn:function(){ $('#fileImport').click(); } },
+      { label:'查看回收站'+(S.recycleCount?'（'+S.recycleCount+'）':''), fn:openRecycleBin }
+    ];
+    if(S.rollback) acts.push({ label:'⚠ 回滚到导入前（'+S.rollbackCount+' 本）', fn:rollbackImport });
+    sheet('备份与恢复',acts);
+  });
+  const wsBtn=$('#wsStatusBtn');
+  if(wsBtn) wsBtn.addEventListener('click',function(){
+    if(!X.wsConnected){ pickWorkspaceDir(); return; }
+    sheet('工作区已连接'+(X.wsLabel?'（'+X.wsLabel+'）':''),[
+      { label:'切换授权目录', fn:function(){ pickWorkspaceDir(); }},
+      { label:'立即执行一次工作区自动备份', fn:function(){ maybeAutoBackup(true).then(function(){ toast('已同步备份到工作区 _备份/'); }); }}
+    ]);
+  });
+  const recBtn=$('#recycleEntry');
+  if(recBtn) recBtn.addEventListener('click',openRecycleBin);
+  const migWarnEl=$('#migWarn');
+  if(migWarnEl) migWarnEl.addEventListener('click',openMigrationGuide);
+  $('#btnRestore').addEventListener('click',function(){ $('#fileImport').click(); });
+  $('#fileImport').addEventListener('change',function(){
+    if(this.files&&this.files[0]) importBackup(this.files[0]);
+    this.value='';
+  });
+
+  $('#fileJson').addEventListener('change', async function(){
+    const files=this.files; this.value='';
+    if(!files||!files.length) return;
+    for(const f of Array.from(files)) await importJSONFile(f);
+  });
+
+  $('#fileTxt').addEventListener('change', async function(){
+    const files=this.files;
+    this.value='';
+    if(!S.bookId) return toast('先进一本书');
+    if(!files||!files.length) return;
+    const chsNow=chaptersOf(S.bookId);
+    const df=chsNow.filter(function(c){ return c.status!=='done'; });
+    if(df.length && !confirm('现在有草稿「'+(df[0].title||'未命名')+'」，还导进来吗？')){
+      return;
+    }
+    let n=0, lastId=null;
+    for(const f of Array.from(files)){
+      let raw='';
+      try{
+        const buf=await f.arrayBuffer();
+        raw=new TextDecoder('utf-8',{fatal:false}).decode(buf);
+        if(raw.indexOf('\ufffd')>=0){
+          try{ raw=new TextDecoder('gbk').decode(buf); }catch(e){}
+        }
+      }catch(e){ continue; }
+      raw=raw.replace(/^\ufeff/,'').replace(/\r\n/g,'\n');
+      let title=(f.name||'').replace(/\.txt$/i,'');
+      const m=raw.match(/^\s*#\s*(.+?)\s*\n/);
+      if(m){ title=m[1]; raw=raw.slice(m[0].length); }
+      raw=raw.replace(/^\s*\n+/,'');
+      raw=indentText(raw);
+      const chs=chaptersOf(S.bookId);
+      const maxSeq=chs.reduce(function(a,c){ return Math.max(a,c.seq||0); },0);
+      const c={ id:uid(), bookId:S.bookId, title:(title||('第'+(maxSeq+1)+'章')).trim(),
+        content:raw, seq:maxSeq+1, status:'draft', updatedAt:Date.now(), finalizedAt:null };
+      S.chapters[c.id]=c;
+      await sPut('chapters',c);
+      lastId=c.id; n++;
+    }
+    if(!n) return toast('没读到东西');
+    const b2=S.books.filter(function(x){ return x.id===S.bookId; })[0];
+    if(b2){ b2.updatedAt=Date.now(); await sPut('books',b2); }
+    renderBook();
+    if(lastId) await openChapter(lastId);
+    toast('导入了 '+n+' 个 txt');
+  });
+
+  bookTitleIn.addEventListener('input',function(){
+    const b=S.books.filter(function(x){ return x.id===S.bookId; })[0];
+    if(!b) return;
+    b.title=this.value; b.updatedAt=Date.now();
+    clearTimeout(bookTitleIn._t);
+    bookTitleIn._t=setTimeout(function(){ sPut('books',b); },500);
+  });
+  bookTitleIn.addEventListener('blur',function(){
+    const b=S.books.filter(function(x){ return x.id===S.bookId; })[0];
+    if(b&&!b.title.trim()){ b.title='未命名'; this.value=b.title; sPut('books',b); }
+  });
+
+  $('#chTitle').addEventListener('input',function(){
+    const c=S.chapters[S.chId]; if(!c) return;
+    c.title=this.value;
+    clearTimeout(this._t);
+    this._t=setTimeout(function(){ sPut('chapters',c); },400);
+  });
+  $('#chTitle').addEventListener('keydown',function(e){
+    if(e.key==='Enter'){ e.preventDefault(); ed.focus(); }
+  });
+
+  ed.addEventListener('keydown',function(e){
+    if(e.key==='Enter' && !e.isComposing){
+      const snap = lineStartOf(ed.value);   // 本行开始前的状态 = 撤销要回到的地方
+      e.preventDefault();
+      const a=ed.selectionStart, b=ed.selectionEnd;
+      ed.setRangeText('\n\u3000\u3000',a,b,'end');
+      pushHist(snap);
+      scheduleSave();
+      renderEditStat(' · 未保存');
+      if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
+      else ensureCaretVisible();
+    }
+  });
+
+  ed.addEventListener('input',function(){
+    if(programmatic) return;
+    if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
+    scheduleSave();
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
+    else ensureCaretVisible();
+  });
+  ed.addEventListener('focus',function(){
+    setTimeout(ensureCaretVisible, 80);
+    setTimeout(ensureCaretVisible, 280);
+  });
+  window.addEventListener('resize',function(){ setTimeout(ensureCaretVisible, 40); });
+  if(window.visualViewport && window.visualViewport.addEventListener){
+    window.visualViewport.addEventListener('resize',function(){ setTimeout(ensureCaretVisible, 40); });
+  }
+  window.addEventListener('popstate',function(){
+    navDepth=Math.max(0,navDepth-1);
+    const cur=currentView();
+    if(cur==='edit'){ goBookInternal(); }
+    else if(cur==='book'){ goShelfInternal(); }
+  });
+
+  document.addEventListener('visibilitychange',function(){ if(document.hidden) window.__writerFlushOnPause(); });
+  window.addEventListener('pagehide',function(){ window.__writerFlushOnPause(); });
+  window.addEventListener('beforeunload',function(){ window.__writerFlushOnPause(); });
+
+  // ---------------- 启动（先用默认配置秒渲染，再异步加载原生存储） ----------------
+  S.cfg=Object.assign({},DEF_CFG);
+  applyCfg();
+  renderShelf(); show(vShelf);
+  try{ updateHistBtns(); }catch(e){}
+
+  (async function boot(){
+    let snap=null;
+    try{
+      snap=await bridgeCall('initSnapshot',{});
+    }catch(e){
+      snap=null;
+    }
+    X.ready=true;
+    if(snap){
+      if(snap.cfg){ S.cfg=Object.assign({},DEF_CFG,snap.cfg); applyCfg(); }
+      S.books=Array.isArray(snap.books)?snap.books:[];
+      S.chapters={};
+      (snap.chapters||[]).forEach(function(c){ if(c && !c.deletedAt) S.chapters[c.id]=c; });
+      const byBook={};
+      Object.keys(S.chapters).forEach(function(k){
+        const c=S.chapters[k];
+        (byBook[c.bookId]=byBook[c.bookId]||[]).push(c);
+      });
+      Object.keys(byBook).forEach(function(bid){
+        byBook[bid].sort(function(a,b){ return (a.order||a.seq||0)-(b.order||b.seq||0); })
+          .forEach(function(c,i){
+            if(!c.seq) c.seq=i+1;
+            if(!c.status) c.status='draft';
+          });
+      });
+      S.lastBackup=snap.lastBackup||null;
+      if(snap.importRollback && Array.isArray(snap.importRollback.books)){
+        S.rollback=snap.importRollback; S.rollbackCount=snap.importRollback.books.length;
+      }
+      S.evicted=Array.isArray(snap.evicted)?snap.evicted:[];
+      S.recycleCount=Number(snap.recycleCount)||0;
+      S.migrationDone=!!snap.migrationDone;
+      S.migrationSkipped=!!snap.migrationSkipped;
+      X.wsConnected=!!snap.wsConnected;
+      X.wsLabel=snap.wsLabel||'';
+      if(snap.recoveredFromBak) toast('检测到上次保存异常，已自动回退到上一正常版本');
+      if(snap.lastCrash){
+        setTimeout(function(){ toast('上次发生异常退出：'+String(snap.lastCrash).slice(0,80)); }, 1200);
+      }
+    }
+    for(const b of S.books){
+      if(b.dir && b.dir.indexOf('《《')>=0){
+        b.dir=b.dir.replace(/《《/g,'《').replace(/》》/g,'》');
+        try{ await sPut('books',b); }catch(e){}
+      }
+    }
+    if(S.books.length && (!S.lastBackup || Date.now()-S.lastBackup>7*864e5)){
+      const b=$('#btnBackup');
+      if(b && !b.querySelector('.dot')) b.insertAdjacentHTML('beforeend','<span class="dot"></span>');
+    }
+    renderShelf();
+    maybeAutoBackup(false);
+
+    // 检查未写完草稿恢复
+    let pend=null;
+    try{
+      const p=snap&&snap.pending;
+      if(p){
+        const c=S.chapters[p.id];
+        if(c && !c.deletedAt && typeof p.content==='string' && p.content.trim() && p.content!==(c.content||'')){
+          pend={ id:p.id, content:p.content, at:p.at };
+        }
+        bridgeCall('clearPending').catch(function(){});
+      }
+    }catch(e){}
+    if(pend){
+      const pid=pend.id, ptext=pend.content, pat=pend.at;
+      sheet('发现没保存完的内容',[
+        { label:'恢复它（'+fmtTime(pat||Date.now())+'）', fn:async function(){
+            const c=S.chapters[pid];
+            if(!c) return toast('那一章已经不在了');
+            c.content=ptext; c.updatedAt=Date.now();
+            await sPut('chapters',c);
+            S.bookId=c.bookId; renderBook();
+            await openChapter(pid);
+            toast('已恢复');
+        }},
+        { label:'丢弃这份草稿', fn:null }
+      ]);
+      return;
+    }
+
+    // 首次空库迁移引导
+    if(!S.books.length && !S.recycleCount && !S.migrationDone && !S.migrationSkipped){
+      openMigrationGuide();
+    }
+  })();
+})();
+</script>
+</body>
+</html>
