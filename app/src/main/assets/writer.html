@@ -3875,6 +3875,160 @@
     }
     return true;
   }
+
+  // ---------------- v2.0.13 B6：带批注导出（与纯正文导出彻底分离） ----------------
+  async function collectChapterAnnotations(c, body){
+    const notes = [];
+    const seenKeys = new Set();
+    const lines = String(body||'').replace(/\r\n?/g,'\n').split('\n');
+    function pushNote(obj){
+      const key = (obj.type||'') + '|' + (obj.quote||'') + '|' + (obj.note||'');
+      if(seenKeys.has(key)) return;
+      seenKeys.add(key);
+      let lineIdx = (typeof obj.p==='number' && obj.p>=0 && obj.p<lines.length) ? obj.p : -1;
+      if(lineIdx < 0 && obj.quote){
+        const q = String(obj.quote||'').trim();
+        if(q){
+          for(let i=0;i<lines.length;i++){
+            if(lines[i].indexOf(q)>=0){ lineIdx = i; break; }
+          }
+        }
+      }
+      notes.push({
+        type: obj.type || '批注',
+        lineIdx: lineIdx,
+        quote: String(obj.quote||'').trim(),
+        note: String(obj.note||'').trim(),
+        suggest: String(obj.suggest||'').trim()
+      });
+    }
+
+    if(aiState && aiState.chId===c.id && Array.isArray(aiState.issues)){
+      aiState.issues.forEach(function(it){
+        if(!it) return;
+        pushNote({
+          type:'AI校对·'+(it.kind||'问题'),
+          p: typeof it.p==='number' ? it.p : -1,
+          quote: it.quote||'',
+          note: it.reason||'',
+          suggest: it.suggest||''
+        });
+      });
+    }
+    try{
+      const sr = await bridgeCall('aiGetSeen', { chapterId:c.id });
+      if(sr && Array.isArray(sr.items)){
+        sr.items.forEach(function(it){
+          if(!it) return;
+          pushNote({
+            type: it.ignored ? 'AI校对(已忽略)' : ('AI校对·'+(it.kind||'记录')),
+            p: typeof it.p==='number' ? it.p : -1,
+            quote: it.quote||'',
+            note: it.reason||'',
+            suggest: it.suggest||''
+          });
+        });
+      }
+    }catch(e){}
+    if(typeof cfState!=='undefined' && cfState && cfState.chId===c.id && Array.isArray(cfState.conflicts)){
+      cfState.conflicts.forEach(function(cf){
+        if(!cf) return;
+        pushNote({
+          type:'设定冲突·'+(cf.name||'设定'),
+          p: typeof cf.p==='number' ? cf.p : -1,
+          quote: cf.quote||'',
+          note: cf.note||cf.reason||'',
+          suggest:''
+        });
+      });
+    }
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    (mem.items||[]).forEach(function(it){
+      if(!it || it.deletedAt || it.bookId!==c.bookId) return;
+      if(it.origin && it.origin.chapterId===c.id){
+        pushNote({
+          type:'用户设定·'+memCatByKey(it.category).name,
+          quote: it.origin.quote || it.name || '',
+          note: (it.name||'') + (it.desc ? ('：'+it.desc) : ''),
+          suggest:''
+        });
+      }
+    });
+    (mem.threads||[]).forEach(function(th){
+      if(!th || th.deletedAt || th.bookId!==c.bookId) return;
+      const hitCh = (th.origin && th.origin.chapterId===c.id) || (c.seq && Number(th.ch)===Number(c.seq));
+      if(hitCh){
+        pushNote({
+          type:'用户伏笔'+(th.resolved?'(已收)':'(未收)'),
+          quote: (th.origin && th.origin.quote) ? th.origin.quote : '',
+          note: th.text||'',
+          suggest:''
+        });
+      }
+    });
+    return notes;
+  }
+
+  function formatAnnotatedBody(title, body, notes){
+    const indented = indentText(body);
+    const lines = indented.split('\n');
+    const byLine = {};
+    notes.forEach(function(n, idx){
+      n._no = idx + 1;
+      if(n.lineIdx >= 0 && n.lineIdx < lines.length){
+        if(!byLine[n.lineIdx]) byLine[n.lineIdx] = [];
+        byLine[n.lineIdx].push(n);
+      }
+    });
+    const outLines = [];
+    for(let i=0;i<lines.length;i++){
+      outLines.push(lines[i]);
+      if(byLine[i]){
+        byLine[i].forEach(function(n){
+          outLines.push('    【批注#'+n._no+' · '+n.type+'】'
+            + (n.quote?('「'+n.quote+'」 '):'')
+            + n.note
+            + (n.suggest?(' → 建议：'+n.suggest):''));
+        });
+      }
+    }
+    const appendix = [];
+    appendix.push('');
+    appendix.push('====== 批注附录（共 '+notes.length+' 条） ======');
+    if(!notes.length){
+      appendix.push('（本章暂无 AI 校对问题或用户设定/伏笔批注）');
+    }else{
+      notes.forEach(function(n){
+        appendix.push('['+n._no+'] ['+n.type+']'
+          + (n.quote?(' 原文「'+n.quote+'」'):'')
+          + (n.note?(' — '+n.note):'')
+          + (n.suggest?('｜建议：'+n.suggest):''));
+      });
+    }
+    return {
+      textWithNotes: outLines.concat(appendix).join('\n'),
+      notesCount: notes.length
+    };
+  }
+
+  async function exportChapterAnnotated(id, fmt){
+    const c=S.chapters[id]; if(!c) return false;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const body=(S.chId===id&&(ed.value||'').trim())?ed.value:(c.content||'');
+    if(!body.trim()){ toast('这章还是空的'); return false; }
+    const notes = await collectChapterAnnotations(c, body);
+    const built = formatAnnotatedBody(c.title||'未命名', body, notes);
+    const name = safeName(c.title||'未命名') + '_带批注';
+    if(fmt==='docx'){
+      const blob = buildDocx((c.title||'未命名')+'（带批注）', built.textWithNotes);
+      const dest = await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, { suffixMsg:'（含 '+built.notesCount+' 条批注）' });
+      return !!dest;
+    }else{
+      const content = '#'+(c.title||'')+'（带批注）\n\n'+built.textWithNotes;
+      const dest = await writeOrOfferDownload(b, name+'.txt', 'text/plain', content, { suffixMsg:'（含 '+built.notesCount+' 条批注）' });
+      return !!dest;
+    }
+  }
   async function exportBox(b){
     await ensureAllBookShards(b.id);
     const box=boxOf(b.id);
@@ -4754,7 +4908,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.12（20012）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.13（20013）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -6762,7 +6916,9 @@
       { label:'导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
       { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
       { label:'传给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
-      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }}
+      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }},
+      { label:'导出带批注（.txt，含校对与标注）', fn:function(){ exportChapterAnnotated(c.id, 'txt'); }},
+      { label:'导出带批注 Word（.docx）', fn:function(){ exportChapterAnnotated(c.id, 'docx'); }}
     ],{ backLabel:'返回上一级', onBack:showChapterMoreSheet });
   }
   function showExtraMoreSheet(){
@@ -9445,7 +9601,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.12', versionCode:20012 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.13', versionCode:20013 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
