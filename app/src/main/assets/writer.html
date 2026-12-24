@@ -43,18 +43,18 @@
   }
   main{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-start;overflow:auto}
   #ed{flex:1;width:100%;max-width:var(--mw);height:100%;margin:0 auto;
-    padding:18px 16px max(140px,38vh);border:none;outline:none;resize:none;
+    padding:18px max(16px,env(safe-area-inset-right)) max(140px,38vh) max(16px,env(safe-area-inset-left));border:none;outline:none;resize:none;
     overflow-y:auto;scroll-padding-bottom:84px;
     background:transparent;color:var(--fg);
     font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em}
-  .list{width:100%;max-width:var(--mw)}
-  .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px 16px 0;flex:none}
+  .list{width:100%;max-width:var(--mw);margin:0 auto;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+  .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left));flex:none}
   #chTitle{display:block;width:100%;border:none;outline:none;background:transparent;
     color:var(--fg);font-family:var(--ff);font-size:calc(var(--fs) + 2px);font-weight:600;
     text-align:center;letter-spacing:.06em;padding:10px 0 12px}
   #chTitle::placeholder{color:var(--sub);opacity:.6}
   .rule{height:1px;background:var(--bd);margin:0 0 2px}
-  .boxbar{padding:8px 16px;font-size:12px;color:var(--sub);
+  .boxbar{padding:8px max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left));font-size:12px;color:var(--sub);
     border-bottom:1px solid var(--bd);background:var(--bar);
     display:flex;flex-direction:column;gap:3px;align-items:stretch}
   .dirline{color:var(--sub);opacity:.8;overflow:hidden;text-overflow:ellipsis;
@@ -70,16 +70,24 @@
   .badge.b-draft{background:rgba(166,124,82,.16);color:var(--acc)}
   .badge.b-done{background:rgba(92,122,74,.16);color:var(--ok)}
   .empty{padding:56px 22px;text-align:center;color:var(--sub);font-size:14px;line-height:2}
-  .mask{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:15;display:flex;align-items:flex-end}
-  .sheet{width:100%;background:var(--bar);border-radius:16px 16px 0 0;
+  .mask{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:15;display:flex;align-items:flex-end;justify-content:center}
+  .sheet{width:100%;max-width:520px;max-height:84vh;background:var(--bar);border-radius:16px 16px 0 0;
     padding:10px 14px calc(14px + env(safe-area-inset-bottom));
-    box-shadow:0 -10px 34px rgba(0,0,0,.18)}
+    box-shadow:0 -10px 34px rgba(0,0,0,.18);display:flex;flex-direction:column}
   .sheet .sh{padding:8px 4px 12px;font-size:13px;color:var(--sub);text-align:center;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+  .sheet .sheet-list{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0}
+  .sheet .sheet-cancel{flex:none;margin-top:4px}
   .sheet button{display:block;width:100%;text-align:center;border:none;border-radius:10px;
     padding:14px;font-size:16px;margin:4px 0}
   .sheet button:active{background:rgba(0,0,0,.07)}
   .sheet button.danger{color:var(--danger)}
+  @media (orientation: landscape){
+    .sheet{width:min(520px,calc(100% - 32px));max-height:74vh;
+      padding:8px 14px calc(10px + env(safe-area-inset-bottom))}
+    .sheet .sh{padding:6px 4px 8px}
+    .sheet button{padding:10px 16px;margin:3px 0}
+  }
   .row{display:flex;align-items:center;gap:12px;margin:12px 0;font-size:14px}
   .row>label{width:4.2em;color:var(--sub);flex:none}
   .row input[type=range]{flex:1;accent-color:var(--acc)}
@@ -100,12 +108,12 @@
   #shelfStat.warn{color:var(--danger);font-weight:600}
   .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--danger);
     margin-left:4px;vertical-align:middle}
-  .wsbar{padding:7px 14px;font-size:12px;color:var(--sub);background:var(--bar);
+  .wsbar{padding:7px max(14px,env(safe-area-inset-right)) 7px max(14px,env(safe-area-inset-left));font-size:12px;color:var(--sub);background:var(--bar);
     border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:10px;flex:none}
   .wsbar .ws-link{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
   .wsbar .ws-link.warn{color:var(--danger);font-weight:600}
   .wsbar .ws-act{font-size:12px;color:var(--sub);cursor:pointer;white-space:nowrap;flex:none}
-  .migwarn{display:none;padding:9px 14px;font-size:12.5px;color:var(--danger);background:rgba(179,38,30,.08);
+  .migwarn{display:none;padding:9px max(14px,env(safe-area-inset-right)) 9px max(14px,env(safe-area-inset-left));font-size:12.5px;color:var(--danger);background:rgba(179,38,30,.08);
     border-bottom:1px solid rgba(179,38,30,.22);cursor:pointer;flex:none;line-height:1.5}
   .migwarn.on{display:block}
   .modal-card{width:100%;max-width:460px;margin:auto;background:var(--bar);border-radius:14px;
@@ -923,14 +931,21 @@
     const mask=document.createElement('div'); mask.className='mask';
     const box=document.createElement('div'); box.className='sheet';
     box.innerHTML='<div class="sh">'+esc(title)+'</div>';
+    const listWrap=document.createElement('div'); listWrap.className='sheet-list';
     function close(){ mask.remove(); }
-    actions.concat([{label:'取消',fn:null}]).forEach(function(a){
+    actions.forEach(function(a){
       const b=document.createElement('button');
       b.textContent=a.label;
       if(a.danger) b.className='danger';
       b.addEventListener('click',function(){ close(); if(a.fn) a.fn(); });
-      box.appendChild(b);
+      listWrap.appendChild(b);
     });
+    box.appendChild(listWrap);
+    const cancelBtn=document.createElement('button');
+    cancelBtn.className='sheet-cancel';
+    cancelBtn.textContent='取消';
+    cancelBtn.addEventListener('click',close);
+    box.appendChild(cancelBtn);
     mask.appendChild(box);
     mask.addEventListener('click',function(e){ if(e.target===mask) close(); });
     document.body.appendChild(mask);
@@ -1874,15 +1889,17 @@
     const box=document.createElement('div'); box.className='sheet';
     box.innerHTML=
       '<div class="sh">设置</div>'+
-      '<div class="row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
-      '<div class="row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
-      '<div class="row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
-      '<div class="row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
-      '<div class="row"><label>字体</label><select id="pFf">'+
-        '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
-      '</select></div>'+
-      '<div class="row"><label>稿箱上限</label><input id="pBox" type="number" min="1" max="20" step="1"><span style="color:var(--sub);font-size:12px">章</span></div>'+
-      '<div class="foot"><button id="pExp">导出本章</button><button id="pFull">横屏</button><button id="pClose" class="pri">收起</button></div>';
+      '<div class="sheet-list">'+
+        '<div class="row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
+        '<div class="row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
+        '<div class="row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
+        '<div class="row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
+        '<div class="row"><label>字体</label><select id="pFf">'+
+          '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
+        '</select></div>'+
+        '<div class="row"><label>稿箱上限</label><input id="pBox" type="number" min="1" max="20" step="1"><span style="color:var(--sub);font-size:12px">章</span></div>'+
+      '</div>'+
+      '<div class="foot" style="flex:none"><button id="pExp">导出本章</button><button id="pFull">横屏</button><button id="pClose" class="pri">收起</button></div>';
     mask.appendChild(box); document.body.appendChild(mask);
     box.addEventListener('click',function(e){ e.stopPropagation(); });
     mask.addEventListener('click',function(){ mask.remove(); });

@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -17,6 +18,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -75,8 +77,16 @@ public final class MainActivity extends Activity {
         lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
         store = new WriterFileStore(dataRoot);
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
+
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#F5ECD9"));
+        root.setBackgroundColor(Color.parseColor("#F7EFD9"));
         applySystemAndImeInsets(root);
 
         webView = new WebView(this);
@@ -153,23 +163,54 @@ public final class MainActivity extends Activity {
     private void applySystemAndImeInsets(View root) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets bars = insets.getInsets(
-                        WindowInsets.Type.systemBars()
-                                | WindowInsets.Type.ime()
-                                | WindowInsets.Type.displayCutout()
-                );
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                boolean landscape = getResources().getConfiguration().orientation
+                        == Configuration.ORIENTATION_LANDSCAPE;
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                int bottom = Math.max(sys.bottom, ime.bottom);
+                if (landscape) {
+                    // 横屏不给 WebView 容器扣左右 cutout/nav padding，让 WebView 铺满全屏宽；
+                    // 仅将 top/bottom 扣掉，其余单侧刘海安全区透传给 CSS env(safe-area-inset-left/right)
+                    v.setPadding(0, sys.top, 0, bottom);
+                    return insets.inset(0, sys.top, 0, bottom);
+                }
+                v.setPadding(sys.left, sys.top, sys.right, bottom);
                 return WindowInsets.CONSUMED;
             });
         } else {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean landscape = getResources().getConfiguration().orientation
+                        == Configuration.ORIENTATION_LANDSCAPE;
+                int top = insets.getSystemWindowInsetTop();
+                int bottom = insets.getSystemWindowInsetBottom();
+                if (landscape) {
+                    v.setPadding(0, top, 0, bottom);
+                    return insets.replaceSystemWindowInsets(
+                            insets.getSystemWindowInsetLeft(),
+                            0,
+                            insets.getSystemWindowInsetRight(),
+                            0
+                    );
+                }
                 v.setPadding(
                         insets.getSystemWindowInsetLeft(),
-                        insets.getSystemWindowInsetTop(),
+                        top,
                         insets.getSystemWindowInsetRight(),
-                        insets.getSystemWindowInsetBottom()
+                        bottom
                 );
                 return insets.consumeSystemWindowInsets();
+            });
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (webView != null) {
+            webView.post(() -> {
+                View decor = getWindow().getDecorView();
+                decor.requestApplyInsets();
+                if (webView != null) webView.requestLayout();
             });
         }
     }
