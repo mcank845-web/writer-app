@@ -90,8 +90,8 @@ public final class WriterAiService {
     public static final String SYSTEM_PROMPT =
             "你是中文校对。下面给出按 段号-句号 编号的正文。\n" +
             "只输出 JSON：{\"issues\":[{\"p\":段号,\"s\":句号,\"kind\":\"错别字|语病|标点|重复|其他\"," +
-            "\"quote\":\"原文最多12字\",\"reason\":\"一句话原因\",\"suggest\":\"建议改法\"}]}\n" +
-            "规则：只报真正的问题，宁少勿多；quote 必须是原文片段；不要解释、不要 markdown。";
+            "\"scope\":\"word|sentence\",\"quote\":\"问题片段或完整原句\",\"reason\":\"一句话原因\",\"suggest\":\"建议改法\"}]}\n" +
+            "规则：只报真正的问题，宁少勿多；局部错词用 scope:\"word\" 且 quote 给那个词；整句病句用 scope:\"sentence\" 且 quote 给整句原文；不要解释、不要 markdown。";
 
     private static final Set<String> VALID_KINDS = new HashSet<>(
             Arrays.asList("错别字", "语病", "标点", "重复", "其他")
@@ -1383,7 +1383,8 @@ public final class WriterAiService {
             String kind = it.optString("kind", "其他").trim();
             if (!VALID_KINDS.contains(kind)) kind = "其他";
             String quote = it.optString("quote", "").trim();
-            if (quote.length() > 16) quote = quote.substring(0, 16);
+            if (quote.length() > 120) quote = quote.substring(0, 120);
+            String scope = it.optString("scope", "").trim().toLowerCase(Locale.ROOT);
             String reason = it.optString("reason", "").trim();
             if (reason.isEmpty()) reason = kind;
             String suggest = it.optString("suggest", "").trim();
@@ -1393,6 +1394,9 @@ public final class WriterAiService {
                 norm.put("p", p);
                 norm.put("s", s);
                 norm.put("kind", kind);
+                if ("word".equals(scope) || "sentence".equals(scope)) {
+                    norm.put("scope", scope);
+                }
                 norm.put("quote", quote);
                 norm.put("reason", reason);
                 norm.put("suggest", suggest);

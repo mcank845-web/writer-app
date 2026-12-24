@@ -1298,7 +1298,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'word' };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto' };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -4342,7 +4342,9 @@
           '<option value="wave">红字 + 波浪线</option><option value="plain">只红字</option>'+
         '</select></div>'+
         '<div class="set-row"><label>筛字标注</label><select id="pSiftScope">'+
-          '<option value="word">词级（只标出问题的那几个字）</option><option value="sentence">句级（标整句）</option>'+
+          '<option value="auto">自动（AI 判断词级或句级）</option>'+
+          '<option value="word">词级（只标出错词）</option>'+
+          '<option value="sentence">句级（标整句）</option>'+
         '</select></div>'+
         '<div class="set-row"><span id="setIconNote" style="flex:1;color:var(--sub);font-size:13.5px">应用图标：当前为图标 A（不可切换）</span></div>'+
       '</div></div>'+
@@ -4355,7 +4357,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.14（10414）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.15（10415）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4584,12 +4586,13 @@
       hlSel.value=(S.cfg.hl==='plain'?'plain':'wave');
       hlSel.addEventListener('change',function(){ S.cfg.hl=this.value; applyCfg(); saveCfg(); });
     }
-    // v1.4.0 F5：筛字标注 词级/句级 开关，切换立即生效（重算当前高亮，光标与列表位置都不动）
+    // v1.4.15 G3：筛字标注 自动/词级/句级 三档开关，切换立即生效（重算当前高亮，光标与列表位置都不动）
     const siftSel=setBodyEl.querySelector('#pSiftScope');
     if(siftSel){
-      siftSel.value=(S.cfg.siftScope==='sentence'?'sentence':'word');
+      siftSel.value=siftScope();
       siftSel.addEventListener('change',function(){
-        S.cfg.siftScope=(this.value==='sentence'?'sentence':'word');
+        const val=(this.value==='word'||this.value==='sentence')?this.value:'auto';
+        S.cfg.siftScope=val;
         aiState.hlText=null; aiState.hlIdx=-1; aiState.hlRange=null;
         mirrorSchedule();
         saveCfg();
@@ -5095,8 +5098,8 @@
           const start=sp.start+at;
           const end=Math.min(sp.end, start+t.length);
           if(end>start){
-            if(end-start>SIFT_WORD_MAX) return narrowQuoteWord(start,end,cur);   // F5 长度护栏
-            return { start:start, end:end, w:(siftScope()==='word') };
+            // v1.4.15 G3：不再用 6 字上限机械截断，按原文 quote 精确高亮
+            return { start:start, end:end, w:true };
           }
         }
       }
@@ -5104,33 +5107,32 @@
     return null;
   }
 
-  // v1.4.0 F5：词级模式的长度护栏。quote 超过 6 字时绝不把整句框起来，按下面顺序收窄：
-  // 1) 相邻重复的字词（“的的”“了了”）——多半就是真错处；2) 按标点切块取第一个 2~6 字片段；
-  // 3) 都认不出来就只画前 6 字的波浪线、不画底色（w:false）。任何情况下都不许整句红底。
-  const SIFT_WORD_MAX=6;
-  function narrowQuoteWord(start,end,cur){
-    const q=String(cur||'').slice(start,end);
-    const m=q.match(/([\u4e00-\u9fa5]{1,3})\1/);
-    if(m && m.index>=0) return { start:start+m.index, end:start+m.index+m[0].length, w:false };
-    const cutRe=/[，。、；：！？…「」『』“”"'（）()《》〈〉\s\u3000]/;
-    let pos=0;
-    while(pos<q.length){
-      let n=pos;
-      while(n<q.length && !cutRe.test(q.charAt(n))) n++;
-      const segLen=n-pos;
-      if(segLen>=2 && segLen<=SIFT_WORD_MAX) return { start:start+pos, end:start+n, w:false };
-      pos=n+1;
-    }
-    return { start:start, end:Math.min(end, start+SIFT_WORD_MAX), w:false };
-  }
-
-  // v1.4.0 F5：按「筛字标注」模式取高亮范围。
-  // 词级 = 那个词（w:true，浅红底 + 波浪线）；句级 = 整句（w:false，只有波浪线）。
+  // v1.4.15 G3：按「筛字标注（自动/词级/句级）」与 AI 返回的 scope 取高亮范围。
+  // 词级 = 高亮 quote 原文片段（w:true，浅红底 + 波浪线）；句级 = 标整句（w:false，只有波浪线）；
+  // 自动模式下依据 issue.scope（"word" / "sentence"）决定，老结果无 scope 时按占比兜底不拆碎整句。
   function aiHlRangeOf(issue){
     if(!issue) return null;
-    if(siftScope()==='sentence'){
+    const mode=siftScope();
+    if(mode==='sentence'){
       const sp=locateSentenceOffset(issue);
       return sp ? { start:sp.start, end:sp.end, w:false } : null;
+    }
+    if(mode==='auto'){
+      const sc=String(issue.scope||'').toLowerCase();
+      if(sc==='sentence'){
+        const sp=locateSentenceOffset(issue);
+        return sp ? { start:sp.start, end:sp.end, w:false } : null;
+      }
+      if(sc==='word'){
+        return locateWordOffset(issue);
+      }
+      const sp=locateSentenceOffset(issue);
+      const w=locateWordOffset(issue);
+      if(!w) return null;
+      if(sp && (w.end-w.start)>=Math.max(1, (sp.end-sp.start)-1)){
+        return { start:sp.start, end:sp.end, w:false };
+      }
+      return w;
     }
     return locateWordOffset(issue);
   }
@@ -6269,23 +6271,32 @@
     +'这一类推该放什么内容，供 AI 归类用。不要解释、不要以标点开头。';
 
   // ================= 开发者模式（提示词与各项上限，存 meta.cfg.dev） =================
-  // v1.4.0 F5：查病句 system 按「筛字标注」开关拼装。
-  // 词级：quote 只给真正出问题的那个词或最小片段（2~6 字），禁止整句；
-  // 句级：quote 给完整那句话（原样复制），前端按整句标。
-  function siftScope(){ return (S.cfg && S.cfg.siftScope==='sentence')?'sentence':'word'; }
-  function buildCheckSystem(scope){
-    const word=(scope!=='sentence');
-    const quote=word
-      ? '"quote":"原文里真正出问题的那几个字（2~6字）"'
-      : '"quote":"这句的完整原文"';
-    const rule=word
-      ? 'quote 只给真正出问题的那个词或最小片段（2~6 字），例如「忽略」「的」「了」；两个字有问题就只给两个字；禁止把整句放进 quote；一句里有几处问题就拆成几条。'
-      : 'quote 给完整的这句话（原样复制，不要改写、不要省略）；一句里有几处问题也只按这一条报。';
-    return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
-      +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他",'+quote+',"reason":"一句话原因","suggest":"建议改法"}]}\n'
-      +'规则：只报真正的问题，宁少勿多；quote 必须是原文片段；'+rule+'不要解释、不要 markdown。';
+  // v1.4.15 G3：查病句 system 按「自动 / 词级 / 句级」拼装，由 AI 输出 scope 字段区分词级与整句问题，不做 6 字机械截断。
+  function siftScope(){
+    const v=S.cfg && S.cfg.siftScope;
+    if(v==='word'||v==='sentence') return v;
+    return 'auto';
   }
-  const DEV_CHECK_SYSTEM = buildCheckSystem('word');   // 默认（词级）稿，兼作开发者面板的兜底显示
+  function buildCheckSystem(scope){
+    const s=(scope==='word'||scope==='sentence')?scope:'auto';
+    if(s==='word'){
+      return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
+        +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"word","quote":"原文里出问题的那个词或短语","reason":"一句话原因","suggest":"建议改法"}]}\n'
+        +'规则：只报真正的问题，宁少勿多；scope 固定填 "word"；quote 必须是原文中准确出现的问题片段（不要拆碎有完整含义的词组）；不要解释、不要 markdown。';
+    }
+    if(s==='sentence'){
+      return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
+        +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"sentence","quote":"这句的完整原文","reason":"一句话原因","suggest":"建议改法"}]}\n'
+        +'规则：只报真正的问题，宁少勿多；scope 固定填 "sentence"；quote 给完整的这句话（原样复制，不要改写、不要省略）；不要解释、不要 markdown。';
+    }
+    return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
+      +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"word|sentence","quote":"问题片段或完整原句","reason":"一句话原因","suggest":"建议改法"}]}\n'
+      +'规则：只报真正的问题，宁少勿多；由你判断该条属于局部词级还是整句问题：\n'
+      +'- 若问题集中在某一个词/短语/标点，scope 填 "word"，quote 原样复制那个词或最小完整片段；\n'
+      +'- 若整句话语病、啰嗦或逻辑不通，scope 填 "sentence"，quote 原样复制完整的这句话；\n'
+      +'不要截断语义，不要解释、不要 markdown。';
+  }
+  const DEV_CHECK_SYSTEM = buildCheckSystem('auto');   // 默认（自动）稿，兼作开发者面板的兜底显示
   const DEV_CHECK_USER = '{p}-{s}\t{text}';
   const DEV_CHECK_EXTRA = '上面已经报过下面这些位置，只报没提过的新问题：';
   const DEV_CHAT_SYSTEM = '你是码字台里的 AI 创作助手。\n'
