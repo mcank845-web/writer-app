@@ -18,7 +18,7 @@ android {
         applicationId "io.github.mcank845.writer"
         minSdk 24
         targetSdk 35
-        versionCode 10409
+        versionCode 10410
         versionName "1.4.0"
     }
 
