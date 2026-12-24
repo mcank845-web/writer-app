@@ -1308,9 +1308,18 @@
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
   function cn(t){ return String(t==null?'':t).replace(/!\[[^\]]*\]\(img:[A-Za-z0-9_-]{6,64}\)/g,'').replace(/\s/g,'').length; }
   function indentText(t){
-    return String(t||'').replace(/\r\n/g,'\n').split('\n').map(function(line){
+    // v1.4.0 F3：空段落也补两个全角空格，导出 txt 与正文的段首缩进保持一致。
+    // 但插图占位标记行后面那串空行是 P0-2 的图片高度预算，原样留空，不补缩进。
+    const lines=String(t||'').replace(/\r\n/g,'\n').split('\n');
+    let padBlock=false;
+    return lines.map(function(line){
       const s2=line.replace(/^[ \t\u3000]+/,'');
-      return s2 ? '\u3000\u3000'+s2 : line;
+      if(!s2){
+        if(padBlock) return line;
+        return '\u3000\u3000';
+      }
+      padBlock=!!imgIdOfLine(s2);
+      return '\u3000\u3000'+s2;
     }).join('\n');
   }
   function fmtTime(ts){
@@ -1627,7 +1636,9 @@
       if(mirrorState.composing) return false;
       const v=ed.value||'';
       if(!v) return false;
-      if(v.charAt(v.length-1)==='\n') return false;          // 末尾已经有换行，什么都不用做
+      // v1.4.0 F3：末尾是「换行 + 可选的全角/半角空白」就算已经有空行。
+      // 不能再只判最后一个字符是不是 \n——补了全角缩进之后末尾是 \u3000，否则每次输入都会再补一行（坑 13）。
+      if(/[\n\r][ \t\u3000]*$/.test(v)) return false;
       const pos=ed.selectionStart|0, end=ed.selectionEnd|0;
       if(pos!==end || pos!==v.length) return false;          // 光标不在文档最末尾
       if(delType) return false;                              // 这次是删除，不许抢着加回来
@@ -1635,8 +1646,12 @@
       pushHist(v);                                           // 撤销能退回「没有这个换行」的状态
       programmatic=true;
       try{
-        ed.setRangeText('\n', v.length, v.length, 'end');    // 只改末尾一个字符，不重写整个 value（防光标跳章末）
-        ed.setSelectionRange(pos,pos);
+        // F3：补的是「换行 + 两个全角空格」；末行是插图引用标记时补纯换行，
+        // 让标记后面那串空行继续算 P0-2 的图片高度预算。
+        const tail=v.slice(v.lastIndexOf('\n')+1);
+        const ins=imgIdOfLine(tail)?'\n':'\n\u3000\u3000';
+        ed.setRangeText(ins, v.length, v.length, 'end');     // 只改末尾，不重写整个 value（防光标跳章末）
+        ed.setSelectionRange(pos,pos);                       // 光标留在换行前面
       }catch(e){}
       programmatic=false;
       syncLastEdValue();
@@ -1648,8 +1663,13 @@
     const cur = ed.value;
     const ls = lineStartOf(cur);
     const top = hist.undo.length ? hist.undo[hist.undo.length - 1] : null;
+    const tailOfCur = String(cur).slice(ls.length);          // 末行内容（最后那个换行之后）
     let target;
-    if(top !== null && top !== cur && top.length > ls.length && lineStartOf(top) === ls){
+    if(ls && /^[ \t\u3000]*$/.test(tailOfCur)){
+      // v1.4.0 F3：末尾这条自动空行现在带全角缩进，按「一行空内容」整条撤掉，
+      // 退回到换行前的状态（换行 + 缩进一起消失），不用按两次。
+      target = ls.slice(0,-1);
+    }else if(top !== null && top !== cur && top.length > ls.length && lineStartOf(top) === ls){
       target = hist.undo.pop();       // 撤销注入等同行快照，保留注入前本行原有文字
     }else if(cur !== ls){
       target = ls;                    // 先撤掉"还没写完的半行"
@@ -4283,7 +4303,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10408）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10409）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
