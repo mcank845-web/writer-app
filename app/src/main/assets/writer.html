@@ -2495,13 +2495,23 @@
     const kbTot = r.totalBytes ? Math.max(1, Math.round(r.totalBytes/1024)) : 0;
     const kbEq = r.fullEquivBytes ? Math.max(1, Math.round(r.fullEquivBytes/1024)) : 0;
     const sizeNote = (kbTot>0 && kbEq>kbTot) ? (' · 占 '+kbTot+'KB/全量'+kbEq+'KB') : '';
-    sheet('保存箱 · 最近 '+items.length+'/10 份（'+(c.title||'未命名')+'）'+sizeNote, acts);
+    sheet('保存箱 · 最近 '+items.length+'/10 份（仅历史快照，删快照不删章）'+sizeNote, acts);
   }
   function snapshotMenu(it,c){
-    sheet(snapLabel(it),[
+    sheet(snapLabel(it)+' · 仅影响历史快照',[
       { label:'预览这一份', fn:function(){ previewSnapshot(it,c); } },
-      { label:'恢复到这一份', fn:function(){ restoreSnapshot(it,c); } }
-    ]);
+      { label:'恢复到这一份（先备份当前再覆盖正文）', fn:function(){ restoreSnapshot(it,c); } },
+      { label:'删除这一份快照（不删章节正文）', danger:true, fn:function(){ deleteSnapshot(it,c); } }
+    ], { backLabel:'返回保存箱', onBack:openSnapshots });
+  }
+  async function deleteSnapshot(it,c){
+    if(guardReadonly()) return;
+    if(!confirm('从保存箱删除这一份历史快照？\n\n【会删除】仅删除「'+snapLabel(it)+'」这一份快照。\n【不会删】绝不会删除「'+(c.title||'未命名')+'」的正文、草稿/定稿状态或其它快照。')) return;
+    let r=null;
+    try{ r=await bridgeCall('snapshotDelete',{ chapterId:c.id, name:it.name }); }catch(e){}
+    if(!r||!r.ok) return toast('删除快照失败：'+((r&&r.msg)||'写入异常'));
+    await refreshSnapCount(c.id);
+    toast('已删除历史快照（章节正文未动）');
   }
   async function previewSnapshot(it,c){
     let r=null;
@@ -2864,8 +2874,8 @@
 
     const mask=document.createElement('div'); mask.className='mask';
     const panel=document.createElement('div'); panel.className='sheet';
-    panel.innerHTML='<div class="sh">定稿箱 · 《'+esc(bookTitle)+'》</div>'+
-      '<div class="fbox-crumb">本章 › 草稿箱 › 定稿箱 › 保存箱</div>';
+    panel.innerHTML='<div class="sh">三箱管理（定稿箱） · 《'+esc(bookTitle)+'》</div>'+
+      '<div class="fbox-crumb">草稿箱（未定稿） · 定稿箱（已定稿，可退回草稿） · 保存箱（历史快照，删快照不删章）</div>';
 
     const tree=document.createElement('div'); tree.className='fbox-tree';
     const draftRow=fboxRow('lv1','草稿箱',draftN+' 章 · 可无限开'+(inBox?'':' · 本章在这里'),function(){
@@ -2917,9 +2927,14 @@
     if(!drafts.length) return toast('草稿箱是空的');
     const acts=drafts.map(function(x){
       return { label:(x.title||'未命名')+' · '+(x.words||0)+' 字'+(x.id===c.id?'（本章）':''),
-               fn:function(){ openChapter(x.id); } };
+               fn:function(){
+                 sheet('草稿箱：'+(x.title||'未命名'),[
+                   { label:'打开编辑这章草稿', fn:function(){ openChapter(x.id); } },
+                   { label:'删除这章草稿（移入回收站）', danger:true, fn:function(){ deleteChapterWithSemantics(x.id); } }
+                 ], { backLabel:'返回草稿箱', onBack:function(){ openDraftList(c); } });
+               } };
     });
-    sheet('草稿箱 · '+drafts.length+' 章（无限）', acts, { backLabel:'返回定稿箱', onBack:openFinalBox });
+    sheet('草稿箱 · '+drafts.length+' 章（可无限开；删草稿移入回收站）', acts, { backLabel:'返回三箱', onBack:openFinalBox });
   }
   async function openDoneList(c){
     try{ await ensureAllBookShards(c.bookId); }catch(e){}
@@ -2927,10 +2942,16 @@
     if(!box.length) return toast('定稿箱是空的');
     const acts=box.map(function(x){
       return { label:(x.title||'未命名')+' · '+(x.words||0)+' 字'+(x.id===c.id?'（本章）':''),
-               fn:function(){ openChapter(x.id); } };
+               fn:function(){
+                 sheet('定稿箱：'+(x.title||'未命名'),[
+                   { label:'打开查看/编辑', fn:function(){ openChapter(x.id); } },
+                   { label:'退回草稿箱（只移出定稿箱，不删章）', fn:function(){ unfinalize(x.id); } },
+                   { label:'删除这章（移出定稿箱并入回收站）', danger:true, fn:function(){ deleteChapterWithSemantics(x.id); } }
+                 ], { backLabel:'返回定稿箱', onBack:function(){ openDoneList(c); } });
+               } };
     });
-    sheet('定稿箱 · '+box.length+(boxSize()?'/'+boxSize():'')+' 章', acts,
-      { backLabel:'返回定稿箱', onBack:openFinalBox });
+    sheet('定稿箱 · '+box.length+(boxSize()?'/'+boxSize():'')+' 章（删章移入回收站，非仅退回）', acts,
+      { backLabel:'返回三箱', onBack:openFinalBox });
   }
 
   // ---------------- 定稿 / 稿箱 ----------------
@@ -3073,7 +3094,7 @@
   async function unfinalize(id){
     if(guardReadonly()) return false;
     const c=S.chapters[id]; if(!c||c.status!=='done') return false;
-    if(!confirm('把「'+(c.title||'未命名')+'」退回草稿？\n它会离开定稿箱，回到草稿箱，可以继续改。')) return false;
+    if(!confirm('把「'+(c.title||'未命名')+'」从定稿箱退回草稿箱？\n\n【会改变】仅把状态改回「草稿」，离开定稿箱。\n【不会删】正文内容、插图与保存箱快照全部保留。')) return false;
     const prevStatus=c.status, prevFinalized=c.finalizedAt, prevUpdated=c.updatedAt;
     c.status='draft'; c.finalizedAt=null; c.updatedAt=Date.now();
     const ok=await sPut('chapters',c);
@@ -3218,8 +3239,8 @@
                 await reloadLibraryFromStore();
                 toast('已恢复《'+(b.title||'未命名')+'》');
             }},
-            { label:'彻底删除', danger:true, fn:async function(){
-                if(!confirm('彻底删除《'+(b.title||'未命名')+'》？不可恢复。')) return;
+            { label:'彻底删除（永久）', danger:true, fn:async function(){
+                if(!confirm('永久删除《'+(b.title||'未命名')+'》？\n\n【会永久删除】该书及书内所有章节正文，无法从回收站找回。')) return;
                 await bridgeCall('purgeRecycle',{ kind:'book', id:b.id });
                 await reloadLibraryFromStore();
                 toast('已彻底删除');
@@ -3236,8 +3257,8 @@
                 await reloadLibraryFromStore();
                 toast('已恢复「'+(c.title||'未命名')+'」');
             }},
-            { label:'彻底删除', danger:true, fn:async function(){
-                if(!confirm('彻底删除「'+(c.title||'未命名')+'」？不可恢复。')) return;
+            { label:'彻底删除（永久）', danger:true, fn:async function(){
+                if(!confirm('永久删除「'+(c.title||'未命名')+'」？\n\n【会永久删除】回收站中的这一章正文，不可恢复。')) return;
                 await bridgeCall('purgeRecycle',{ kind:'chapter', id:c.id });
                 await reloadLibraryFromStore();
                 toast('已彻底删除');
@@ -3288,6 +3309,49 @@
     ]);
   }
 
+  async function deleteChapterWithSemantics(id){
+    if(guardReadonly()) return false;
+    const c=S.chapters[id];
+    const title=(c&&c.title)||'未命名';
+    const isDone=!!(c && c.status==='done');
+    const imgIds=await imgIdsOfChapter(id);
+    let together=false;
+    if(imgIds.length){
+      const pick=await askDeleteWithImages(imgIds.length);
+      if(!pick) return false;
+      together=(pick==='together');
+    }
+    const msg=isDone
+      ? ('删除定稿箱里的「'+title+'」？\n\n【会删除】将该章移出定稿箱并移入回收站保留（不占稿箱名额；若只想移出定稿箱请点「退回草稿」）。\n【不会删】不会删除该章在保存箱的历史快照，且可从回收站恢复；'+(together?'你勾选的插图将一并删除。':'未勾选删除的插图会保留。'))
+      : ('删除草稿箱里的「'+title+'」？\n\n【会删除】将该草稿章移入回收站保留（不占稿箱名额）。\n【不会删】不会删除该章在保存箱的历史快照，且可从回收站恢复；'+(together?'你勾选的插图将一并删除。':'未勾选删除的插图会保留。'));
+    if(!confirm(msg)) return false;
+    const wasCur=(S.chId===id);
+    delete S.chapters[id];
+    const delOk=await sDel('chapters',id,'user');
+    if(!delOk){
+      if(c) S.chapters[id]=c;
+      toast('删除失败：索引或文件写入失败，章节保留');
+      return false;
+    }
+    if(wasCur) S.chId=null;
+    if(together){
+      let failed=0;
+      for(let i=0;i<imgIds.length;i++){
+        try{
+          const r=await bridgeCall('deleteImage',{ id:imgIds[i] });
+          if(!r || !r.ok) failed++;
+        }catch(e){ failed++; }
+      }
+      if(wasCur) goBook(c?c.bookId:S.bookId); else renderBook();
+      if(failed) toast('已移入回收站，但有 '+failed+' 张图没删掉');
+      else toast('已移入回收站，'+imgIds.length+' 张图一起删了');
+    }else{
+      if(wasCur) goBook(c?c.bookId:S.bookId); else renderBook();
+      toast(imgIds.length ? ('已移入回收站（'+imgIds.length+' 张图留着）') : '已移入回收站');
+    }
+    return true;
+  }
+
   function chMenu(id){
     const c=S.chapters[id]; if(!c) return;
     const list=chaptersOf(c.bookId);
@@ -3316,36 +3380,8 @@
       next.seq=c.seq; c.seq=t;
       await sPut('chapters',next); await sPut('chapters',c); renderBook();
     }});
-    acts.push({ label:'删除（移入回收站）', danger:true, fn:async function(){
-      if(guardReadonly()) return;
-      const title=(c.title||'未命名');
-      // P0-2：章内有图时先问一句，默认不删图
-      const imgIds=await imgIdsOfChapter(id);
-      let together=false;
-      if(imgIds.length){
-        const pick=await askDeleteWithImages(imgIds.length);
-        if(!pick) return;
-        together=(pick==='together');
-        if(!confirm('删除「'+title+'」？将先移入回收站保留，不占稿箱名额。')) return;
-      }else{
-        if(!confirm('删除「'+title+'」？将先移入回收站保留，不占稿箱名额。')) return;
-      }
-      delete S.chapters[id]; await sDel('chapters',id,'user');
-      if(together){
-        let failed=0;
-        for(let i=0;i<imgIds.length;i++){
-          try{
-            const r=await bridgeCall('deleteImage',{ id:imgIds[i] });
-            if(!r || !r.ok) failed++;
-          }catch(e){ failed++; }
-        }
-        renderBook();
-        if(failed) toast('已移入回收站，但有 '+failed+' 张图没删掉');
-        else toast('已移入回收站，'+imgIds.length+' 张图一起删了');
-      }else{
-        renderBook();
-        toast(imgIds.length ? ('已移入回收站（'+imgIds.length+' 张图留着）') : '已移入回收站');
-      }
+    acts.push({ label:(c.status==='done'?'删除定稿（移入回收站）':'删除草稿（移入回收站）'), danger:true, fn:async function(){
+      await deleteChapterWithSemantics(id);
     }});
     sheet(c.title||'未命名',acts);
   }
@@ -4959,7 +4995,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.16（20016）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.17（20017）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -9902,7 +9938,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.16', versionCode:20016 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.17', versionCode:20017 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;

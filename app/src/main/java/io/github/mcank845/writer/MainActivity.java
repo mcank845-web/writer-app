@@ -1198,6 +1198,14 @@ public final class MainActivity extends Activity {
                             ));
                             break;
                         }
+                        case "snapshotDelete": {
+                            JSONObject dr = store.snapDelete(
+                                    p.optString("chapterId", ""),
+                                    p.optString("name", "")
+                            );
+                            sendJsResult(reqId, dr.optBoolean("ok", false), dr);
+                            break;
+                        }
                         case "replaceLibrary": {
                             JSONObject res = store.replaceLibrary(
                                     p.getJSONArray("books"),

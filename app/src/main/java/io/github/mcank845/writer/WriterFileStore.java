@@ -1613,6 +1613,67 @@ public final class WriterFileStore {
         return res;
     }
 
+    /**
+     * B10：从保存箱单独删除某一条历史快照。
+     * 先将依赖它的 ref/diff 快照物化为全量，绝不造成悬空引用，也绝不碰任何章节正文。
+     */
+    public synchronized JSONObject snapDelete(String chapterId, String name) {
+        JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止删除快照");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        if (chapterId == null || chapterId.isEmpty() || !isSafeSnapshotName(name)) {
+            try {
+                res.put("ok", false);
+                res.put("msg", "参数非法");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        try {
+            File[] files = listSnapshotFiles(chapterId);
+            File target = null;
+            for (File f : files) {
+                if (f != null && name.equals(f.getName())) {
+                    target = f;
+                    break;
+                }
+            }
+            if (target == null || !target.exists()) {
+                res.put("ok", false);
+                res.put("msg", "快照不存在");
+                return res;
+            }
+            materializeDependentsBeforeDelete(chapterId, files, files.length, target);
+            AtomicFileOps.deleteWithBak(target);
+            if (target.exists()) {
+                AtomicFileOps.writeWarnLog(rootDir, "SNAPSHOT_DELETE_FAIL", "chapter=" + chapterId + " name=" + name);
+                res.put("ok", false);
+                res.put("msg", "快照删除失败（文件被占用或权限不足）");
+                return res;
+            }
+            int remaining = listSnapshotFiles(chapterId).length;
+            res.put("ok", true);
+            res.put("chapterId", chapterId);
+            res.put("deleted", name);
+            res.put("count", remaining);
+            return res;
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+    }
+
     public synchronized JSONObject snapList(String chapterId) {
         JSONObject res = new JSONObject();
         JSONArray items = new JSONArray();
