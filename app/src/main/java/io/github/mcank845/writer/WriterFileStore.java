@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -1357,13 +1358,39 @@ public final class WriterFileStore {
         return name != null && name.matches("^[0-9]{13}(-[0-9]{1,6})?\\.json$");
     }
 
-    /** 读单个快照；主文件坏了自动退 .bak。结构不对（缺 content / chapterId 不符）一律当损坏。 */
+    private static String sha256Hex(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+            char[] hex = "0123456789abcdef".toCharArray();
+            char[] out = new char[dig.length * 2];
+            for (int i = 0; i < dig.length; i++) {
+                int v = dig[i] & 0xFF;
+                out[i * 2] = hex[v >>> 4];
+                out[i * 2 + 1] = hex[v & 0x0F];
+            }
+            return new String(out);
+        } catch (Throwable t) {
+            return String.valueOf((text == null ? "" : text).hashCode());
+        }
+    }
+
+    /** 读单个快照元结构；主文件坏了自动退 .bak。兼容 v:1 全量与 v:2 增量/引用。 */
     private JSONObject tryReadSnapshot(File f, String chapterId) {
         if (f == null || !f.exists() || !f.isFile()) return null;
         try {
             String text = AtomicFileOps.stripUtf8Bom(new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8));
             JSONObject o = new JSONObject(text);
             if (!chapterId.equals(o.optString("chapterId", ""))) return null;
+            String kind = o.optString("kind", "");
+            if ("ref".equals(kind)) {
+                return isSafeSnapshotName(o.optString("base", "")) ? o : null;
+            }
+            if ("diff".equals(kind)) {
+                if (!isSafeSnapshotName(o.optString("base", ""))) return null;
+                if (!o.has("pfx") || !o.has("sfx") || !(o.opt("mid") instanceof String)) return null;
+                return o;
+            }
             Object body = o.opt("content");
             if (!(body instanceof String)) return null;
             return o;
@@ -1379,7 +1406,90 @@ public final class WriterFileStore {
         return tryReadSnapshot(bak, chapterId);
     }
 
-    /** 写一份快照，写成功后再裁到 10 份。返回 ok/name/kept。 */
+    private String resolveSnapshotContent(File f, String chapterId, Set<String> visiting, int depth) {
+        if (f == null || depth > 16) return null;
+        String name = f.getName();
+        if (!visiting.add(name)) return null;
+        try {
+            JSONObject o = readSnapshotFile(f, chapterId);
+            if (o == null) return null;
+            String kind = o.optString("kind", "");
+            String out;
+            if ("ref".equals(kind)) {
+                String baseName = o.optString("base", "");
+                out = resolveSnapshotContent(new File(f.getParentFile(), baseName), chapterId, visiting, depth + 1);
+            } else if ("diff".equals(kind)) {
+                String baseName = o.optString("base", "");
+                String baseText = resolveSnapshotContent(new File(f.getParentFile(), baseName), chapterId, visiting, depth + 1);
+                if (baseText == null) return null;
+                int pfx = Math.max(0, o.optInt("pfx", 0));
+                int sfx = Math.max(0, o.optInt("sfx", 0));
+                if (pfx + sfx > baseText.length()) return null;
+                String mid = o.optString("mid", "");
+                out = baseText.substring(0, pfx) + mid + baseText.substring(baseText.length() - sfx);
+            } else {
+                out = o.optString("content", "");
+            }
+            if (out == null) return null;
+            String expHash = o.optString("sha256", "");
+            if (!expHash.isEmpty() && !expHash.equals(sha256Hex(out))) {
+                return null;
+            }
+            return out;
+        } finally {
+            visiting.remove(name);
+        }
+    }
+
+    /** 找出一个最适合作为新增量基准的已保存快照（优先已有 full 且链路浅的）。 */
+    private File findBestBaseSnapshot(String chapterId, File[] existing) {
+        if (existing == null || existing.length == 0) return null;
+        File bestFull = null;
+        for (File f : existing) {
+            JSONObject o = readSnapshotFile(f, chapterId);
+            if (o == null) continue;
+            String kind = o.optString("kind", "");
+            if (!"ref".equals(kind) && !"diff".equals(kind)) {
+                bestFull = f;
+                break;
+            }
+        }
+        if (bestFull != null) return bestFull;
+        return existing[0];
+    }
+
+    /** 删除被淘汰旧快照前，若保留区里仍有依赖它作为 base 的增量/引用快照，先将其物化为独立全量，绝不造成悬空引用。 */
+    private void materializeDependentsBeforeDelete(String chapterId, File[] files, int keepLimit, File victim) {
+        String vName = victim.getName();
+        int limit = Math.min(files.length, keepLimit);
+        for (int i = 0; i < limit; i++) {
+            File keptFile = files[i];
+            if (keptFile == null || keptFile.getName().equals(vName)) continue;
+            JSONObject meta = readSnapshotFile(keptFile, chapterId);
+            if (meta == null) continue;
+            String kind = meta.optString("kind", "");
+            if ((!"ref".equals(kind) && !"diff".equals(kind)) || !vName.equals(meta.optString("base", ""))) continue;
+            String fullBody = resolveSnapshotContent(keptFile, chapterId, new HashSet<String>(), 0);
+            if (fullBody == null) continue;
+            try {
+                JSONObject upgraded = new JSONObject();
+                upgraded.put("v", 2);
+                upgraded.put("kind", "full");
+                upgraded.put("sha256", sha256Hex(fullBody));
+                upgraded.put("chapterId", chapterId);
+                upgraded.put("bookId", meta.optString("bookId", ""));
+                upgraded.put("title", meta.optString("title", ""));
+                upgraded.put("status", meta.optString("status", "draft"));
+                upgraded.put("words", meta.optInt("words", countWords(fullBody)));
+                upgraded.put("at", meta.optLong("at", snapshotAtOf(keptFile)));
+                upgraded.put("content", fullBody);
+                AtomicFileOps.atomicWriteUtf8(keptFile, upgraded.toString());
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 写一份快照（v2 增量策略：正文未改写 ref，局部改动写前后缀 diff，大改退化为 full），写成功后再裁到 10 份。 */
     public synchronized JSONObject snapSave(JSONObject in) {
         JSONObject res = new JSONObject();
         if (readonly) {
@@ -1403,15 +1513,54 @@ public final class WriterFileStore {
         long at = System.currentTimeMillis();
         try {
             String content = in.optString("content", "");
+            String curHash = sha256Hex(content);
+            int curWords = in.has("words") ? in.optInt("words", countWords(content)) : countWords(content);
+
             JSONObject snap = new JSONObject();
-            snap.put("v", 1);
+            snap.put("v", 2);
+            snap.put("sha256", curHash);
             snap.put("chapterId", chapterId);
             snap.put("bookId", in.optString("bookId", ""));
             snap.put("title", in.optString("title", ""));
             snap.put("status", in.optString("status", "draft"));
-            snap.put("words", in.has("words") ? in.optInt("words", countWords(content)) : countWords(content));
+            snap.put("words", curWords);
             snap.put("at", at);
-            snap.put("content", content);
+
+            String chosenKind = "full";
+            File[] existing = listSnapshotFiles(chapterId);
+            File baseFile = findBestBaseSnapshot(chapterId, existing);
+            String baseText = baseFile != null ? resolveSnapshotContent(baseFile, chapterId, new HashSet<String>(), 0) : null;
+            if (baseFile != null && baseText != null) {
+                if (curHash.equals(sha256Hex(baseText)) && content.equals(baseText)) {
+                    chosenKind = "ref";
+                    snap.put("kind", "ref");
+                    snap.put("base", baseFile.getName());
+                } else {
+                    int n1 = baseText.length();
+                    int n2 = content.length();
+                    int pfx = 0;
+                    int minLen = Math.min(n1, n2);
+                    while (pfx < minLen && baseText.charAt(pfx) == content.charAt(pfx)) pfx++;
+                    int sfx = 0;
+                    int maxSfx = minLen - pfx;
+                    while (sfx < maxSfx && baseText.charAt(n1 - 1 - sfx) == content.charAt(n2 - 1 - sfx)) sfx++;
+                    String mid = content.substring(pfx, n2 - sfx);
+                    if ((mid.length() + 140) < (n2 * 7 / 10)) {
+                        chosenKind = "diff";
+                        snap.put("kind", "diff");
+                        snap.put("base", baseFile.getName());
+                        snap.put("pfx", pfx);
+                        snap.put("sfx", sfx);
+                        snap.put("mid", mid);
+                    } else {
+                        snap.put("kind", "full");
+                        snap.put("content", content);
+                    }
+                }
+            } else {
+                snap.put("kind", "full");
+                snap.put("content", content);
+            }
 
             File dir = snapshotDirOf(chapterId);
             AtomicFileOps.ensureDir(dir);
@@ -1425,6 +1574,8 @@ public final class WriterFileStore {
             int kept = pruneSnapshots(chapterId);
             res.put("ok", true);
             res.put("name", target.getName());
+            res.put("kind", chosenKind);
+            res.put("bytes", target.length());
             res.put("at", at);
             res.put("kept", kept);
         } catch (Exception e) {
@@ -1445,6 +1596,7 @@ public final class WriterFileStore {
                 kept++;
                 continue;
             }
+            materializeDependentsBeforeDelete(chapterId, files, SNAPSHOT_KEEP, f);
             AtomicFileOps.deleteWithBak(f);
         }
         return Math.min(kept, SNAPSHOT_KEEP);
@@ -1464,27 +1616,43 @@ public final class WriterFileStore {
     public synchronized JSONObject snapList(String chapterId) {
         JSONObject res = new JSONObject();
         JSONArray items = new JSONArray();
+        long totalBytes = 0L;
+        long fullEquivBytes = 0L;
         try {
             if (chapterId != null && !chapterId.isEmpty()) {
                 for (File f : listSnapshotFiles(chapterId)) {
+                    long fBytes = f.length();
+                    totalBytes += fBytes;
                     JSONObject item = new JSONObject();
                     item.put("name", f.getName());
                     item.put("at", snapshotAtOf(f));
-                    item.put("bytes", f.length());
+                    item.put("bytes", fBytes);
                     JSONObject snap = readSnapshotFile(f, chapterId);
                     if (snap == null) {
                         item.put("ok", false);
                     } else {
+                        String kind = snap.optString("kind", "");
+                        if (kind.isEmpty()) kind = "full";
                         item.put("ok", true);
+                        item.put("kind", kind);
                         item.put("words", snap.optInt("words", 0));
                         item.put("title", snap.optString("title", ""));
                         item.put("status", snap.optString("status", "draft"));
+                        String resolved = resolveSnapshotContent(f, chapterId, new HashSet<String>(), 0);
+                        if (resolved != null) {
+                            fullEquivBytes += (resolved.getBytes(StandardCharsets.UTF_8).length + 140L);
+                        } else {
+                            item.put("ok", false);
+                            fullEquivBytes += fBytes;
+                        }
                     }
                     items.put(item);
                 }
             }
             res.put("ok", true);
             res.put("items", items);
+            res.put("totalBytes", totalBytes);
+            res.put("fullEquivBytes", fullEquivBytes);
         } catch (Exception e) {
             try {
                 res.put("ok", false);
@@ -1495,7 +1663,7 @@ public final class WriterFileStore {
         return res;
     }
 
-    /** 单份快照正文读取。损坏就明确返回 ok=false，绝不返回半截内容让上层误覆盖。 */
+    /** 单份快照正文读取（支持 v1 全量与 v2 增量/引用自动还原）。损坏明确返回 ok=false。 */
     public synchronized JSONObject snapRead(String chapterId, String name) {
         JSONObject res = new JSONObject();
         try {
@@ -1516,13 +1684,20 @@ public final class WriterFileStore {
                 res.put("msg", "快照文件损坏");
                 return res;
             }
+            String content = resolveSnapshotContent(f, chapterId, new HashSet<String>(), 0);
+            if (content == null) {
+                res.put("ok", false);
+                res.put("msg", "增量快照基准缺失或校验失败");
+                return res;
+            }
             res.put("ok", true);
             res.put("name", name);
+            res.put("kind", snap.optString("kind", "full"));
             res.put("at", snap.optLong("at", snapshotAtOf(f)));
             res.put("title", snap.optString("title", ""));
             res.put("status", snap.optString("status", "draft"));
-            res.put("words", snap.optInt("words", 0));
-            res.put("content", snap.optString("content", ""));
+            res.put("words", snap.optInt("words", countWords(content)));
+            res.put("content", content);
         } catch (Exception e) {
             try {
                 res.put("ok", false);
