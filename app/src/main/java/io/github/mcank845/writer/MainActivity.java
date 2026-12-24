@@ -51,7 +51,9 @@ public final class MainActivity extends Activity {
     private static final int REQ_LEGACY_WRITE_PERM = 1003;
 
     private final ExecutorService serialIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService aiNetExecutor = Executors.newSingleThreadExecutor();
     private WriterFileStore store;
+    private WriterAiService aiService;
     private WebView webView;
     private TextView splashOverlay;
 
@@ -76,6 +78,7 @@ public final class MainActivity extends Activity {
 
         lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
         store = new WriterFileStore(dataRoot);
+        aiService = new WriterAiService(getFilesDir(), dataRoot);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -273,6 +276,7 @@ public final class MainActivity extends Activity {
             webView.destroy();
         }
         serialIo.shutdown();
+        aiNetExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -371,6 +375,35 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static String jsQuote(String s) {
+        return JSONObject.quote(s == null ? "" : s)
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
+    }
+
+    private void sendAiChunk(String reqId, String delta) {
+        if (webView == null || delta == null || delta.isEmpty()) return;
+        final String script = "window.__aiChunk && window.__aiChunk(" + jsQuote(reqId) + "," + jsQuote(delta) + ")";
+        webView.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    private void sendAiDone(String reqId, JSONObject result) {
+        if (webView == null || result == null) return;
+        final String jsonStr = result.toString()
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
+        final String script = "window.__aiDone && window.__aiDone(" + jsQuote(reqId) + "," + jsonStr + ")";
+        webView.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
     @SuppressWarnings("deprecation")
     private void applyFullscreenFlags(boolean fullscreen) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -455,6 +488,39 @@ public final class MainActivity extends Activity {
                         sendJsResult(reqId, true, ok);
                     } catch (Exception e) {
                         sendJsResult(reqId, false, e.getMessage());
+                    }
+                });
+                return;
+            }
+
+            if ("aiCheck".equals(op)) {
+                aiNetExecutor.execute(() -> {
+                    String aiReqId = String.valueOf(reqId);
+                    try {
+                        JSONObject p = (jsonPayload == null || jsonPayload.isEmpty())
+                                ? new JSONObject()
+                                : new JSONObject(jsonPayload);
+                        if (!p.optString("reqId", "").isEmpty()) {
+                            aiReqId = p.optString("reqId");
+                        } else {
+                            p.put("reqId", aiReqId);
+                        }
+                        final String cbReqId = aiReqId;
+                        JSONObject res = aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
+                        sendAiDone(cbReqId, res);
+                        sendJsResult(reqId, true, res);
+                    } catch (Throwable t) {
+                        AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), t);
+                        JSONObject err = new JSONObject();
+                        try {
+                            err.put("ok", false);
+                            err.put("errKind", "offline");
+                            err.put("error", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                            err.put("issues", new JSONArray());
+                        } catch (Exception ignored) {
+                        }
+                        sendAiDone(aiReqId, err);
+                        sendJsResult(reqId, true, err);
                     }
                 });
                 return;
@@ -721,6 +787,30 @@ public final class MainActivity extends Activity {
                                     bytes
                             );
                             sendJsResult(reqId, true, res);
+                            break;
+                        }
+                        case "aiGetCfg": {
+                            sendJsResult(reqId, true, aiService.aiGetCfg());
+                            break;
+                        }
+                        case "aiSetCfg": {
+                            sendJsResult(reqId, true, aiService.aiSetCfg(p));
+                            break;
+                        }
+                        case "aiLedger": {
+                            sendJsResult(reqId, true, aiService.aiLedger(p.optInt("limit", 50)));
+                            break;
+                        }
+                        case "aiGetSeen": {
+                            sendJsResult(reqId, true, aiService.aiGetSeen(p.optString("chapterId", "")));
+                            break;
+                        }
+                        case "aiAddSeen": {
+                            sendJsResult(reqId, true, aiService.aiAddSeen(
+                                    p.optString("chapterId", ""),
+                                    p.optJSONArray("items"),
+                                    p.optBoolean("ignored", false)
+                            ));
                             break;
                         }
                         default:

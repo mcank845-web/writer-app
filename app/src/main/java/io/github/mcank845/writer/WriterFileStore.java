@@ -294,6 +294,7 @@ public final class WriterFileStore {
             obj.put("schemaVersion", CURRENT_SCHEMA_VERSION);
             if (!(obj.opt("books") instanceof JSONArray)) obj.put("books", new JSONArray());
             if (!(obj.opt("meta") instanceof JSONObject)) obj.put("meta", new JSONObject());
+            migrateLegacyBoxSizeCfg(obj.optJSONObject("meta"));
             obj.remove("chaptersMeta");
             JSONArray books = obj.optJSONArray("books");
             if (books != null) {
@@ -305,6 +306,17 @@ public final class WriterFileStore {
         } catch (JSONException ignored) {
         }
         return obj;
+    }
+
+    private static void migrateLegacyBoxSizeCfg(JSONObject meta) {
+        if (meta == null) return;
+        JSONObject cfg = meta.optJSONObject("cfg");
+        if (cfg != null && !cfg.has("boxSize")) {
+            try {
+                cfg.put("boxSize", 5);
+            } catch (JSONException ignored) {
+            }
+        }
     }
 
     private static void ensureBookSummaryFields(JSONObject b) {
@@ -403,6 +415,7 @@ public final class WriterFileStore {
         JSONObject v2 = new JSONObject();
         v2.put("schemaVersion", CURRENT_SCHEMA_VERSION);
         v2.put("books", nextBooks);
+        migrateLegacyBoxSizeCfg(meta);
         v2.put("meta", meta);
         AtomicFileOps.writeWarnLog(rootDir, "MIGRATE_V2", "完成 v1 -> v2 分片迁移：books=" + nextBooks.length());
         return v2;
