@@ -940,6 +940,19 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, readAppLogs());
                             break;
                         }
+                        case "logProbe": {
+                            String tag = p.optString("tag", "vp");
+                            String line = p.optString("line", "");
+                            AtomicFileOps.writeWarnLog(
+                                    new File(getFilesDir(), "writer_data"),
+                                    "VP_" + tag,
+                                    line
+                            );
+                            JSONObject ok = new JSONObject();
+                            ok.put("ok", true);
+                            sendJsResult(reqId, true, ok);
+                            break;
+                        }
                         default:
                             sendJsResult(reqId, false, "unknown-op:" + op);
                     }

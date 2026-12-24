@@ -18,7 +18,10 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{width:100%;height:100%;overflow:hidden}
   body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--ff);
-    height:100%;overflow:hidden;-webkit-text-size-adjust:100%;display:flex;flex-direction:column}
+    height:var(--app-h,100%);overflow:hidden;-webkit-text-size-adjust:100%;display:flex;flex-direction:column}
+  @supports (height: 100dvh){
+    body{height:var(--app-h,100dvh)}
+  }
   .view{display:none;flex-direction:column;width:100%;flex:1;min-height:0;min-width:0}
   .view.on{display:flex}
   header{display:flex;align-items:center;flex-wrap:nowrap;gap:7px;flex:none;width:100%;min-width:0;
@@ -46,7 +49,7 @@
   }
   main{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-start;overflow:auto}
   /* 镜像层：textarea 负责输入，这层负责显示；两层共用同一份盒模型与字体属性 */
-  .ed-wrap{position:relative;flex:1;min-height:0;width:100%;max-width:var(--mw);height:100%;margin:0 auto;overflow:hidden}
+  .ed-wrap{position:relative;flex:1;min-height:0;width:100%;max-width:var(--mw);margin:0 auto;overflow:hidden}
   .ed-layer{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;margin:0;border:0;
     padding:18px max(16px,env(safe-area-inset-right)) var(--ed-pad-b,max(140px,38vh)) max(16px,env(safe-area-inset-left));
     font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em;word-spacing:normal;
@@ -3456,7 +3459,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.11（10311）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.12（10312）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4941,8 +4944,13 @@
   ed.addEventListener('select', captureEditCtx);
   ed.addEventListener('focus',function(){
     captureEditCtx();
+    syncAppViewportHeight();
+    logViewportProbe('focus');
     setTimeout(ensureCaretVisible, 80);
     setTimeout(ensureCaretVisible, 280);
+  });
+  ed.addEventListener('blur',function(){
+    setTimeout(syncAppViewportHeight, 120);
   });
   ed.addEventListener('scroll',function(){
     if(mirrorState.scrollRaf) return;
@@ -4962,17 +4970,76 @@
     mirrorState.composing=false;
     mirrorSchedule();
   });
+  function logViewportProbe(tag){
+    try{
+      const vv = window.visualViewport;
+      const wrap = document.getElementById ? document.getElementById('edWrap') : $('#edWrap');
+      const ve = document.getElementById ? document.getElementById('v-edit') : $('#v-edit');
+      const app = document.body;
+      const line = '[VP:'+tag+']'
+        + ' innerHeight='+(window.innerHeight||'-')
+        + ' vvHeight='+(vv?vv.height:'-')
+        + ' vvOffsetTop='+(vv?vv.offsetTop:'-')
+        + ' body.clientHeight='+(app&&typeof app.clientHeight==='number'?app.clientHeight:'-')
+        + ' vEdit.clientHeight='+(ve?ve.clientHeight:'-')
+        + ' edWrap.clientHeight='+(wrap?wrap.clientHeight:'-')
+        + ' ed.clientHeight='+(ed?ed.clientHeight:'-')
+        + ' ed.scrollTop='+(ed?ed.scrollTop:'-')
+        + ' mirrorH='+(edMirrorEl&&edMirrorEl.getBoundingClientRect?edMirrorEl.getBoundingClientRect().height:'-');
+      try{ console.log(line); }catch(e){}
+      if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+        bridgeCall('logProbe', { tag:String(tag||'vp'), line:line }).catch(function(){});
+      }
+    }catch(e){}
+  }
+  let _vvBaselineH = 0;
+  function clearRootCssVar(name){
+    try{
+      const st = document.documentElement && document.documentElement.style;
+      if(!st) return;
+      if(typeof st.removeProperty==='function') st.removeProperty(name);
+      else if(typeof st.setProperty==='function') st.setProperty(name, '');
+    }catch(e){}
+  }
+  function syncAppViewportHeight(){
+    try{
+      const vv = window.visualViewport;
+      const ih = window.innerHeight || 0;
+      const vvh = vv && vv.height ? vv.height : ih;
+      if(!_vvBaselineH || vvh > _vvBaselineH) _vvBaselineH = Math.max(ih, vvh);
+      const drawerOn = !!(aiDrawerEl && aiDrawerEl.classList && aiDrawerEl.classList.contains('on'));
+      if(vv && vvh > 0 && (vvh < ih - 20 || (ih > 0 && vvh < _vvBaselineH - 80))){
+        document.documentElement.style.setProperty('--app-h', Math.round(vvh) + 'px');
+        if(!drawerOn) document.documentElement.style.setProperty('--ed-pad-b', '48px');
+      }else{
+        clearRootCssVar('--app-h');
+        if(!drawerOn) clearRootCssVar('--ed-pad-b');
+      }
+    }catch(e){}
+  }
+  function clampEditorScroll(){
+    try{
+      if(!ed) return;
+      const maxSt = Math.max(0, (ed.scrollHeight||0) - (ed.clientHeight||0));
+      if((ed.scrollTop||0) > maxSt) ed.scrollTop = maxSt;
+    }catch(e){}
+  }
   let _resizeMirrorTimer=0;
   function onViewportResize(){
+    syncAppViewportHeight();
     clearTimeout(_resizeMirrorTimer);
     _resizeMirrorTimer=setTimeout(function(){
+      syncAppViewportHeight();
+      clampEditorScroll();
       mirrorReset();
       mirrorRenderNow();
       ensureCaretVisible();
-      setTimeout(function(){ mirrorRenderNow(); }, 300);
-      setTimeout(function(){ mirrorRenderNow(); }, 800);
+      logViewportProbe('resize');
+      setTimeout(function(){ syncAppViewportHeight(); clampEditorScroll(); mirrorRenderNow(); }, 300);
+      setTimeout(function(){ syncAppViewportHeight(); clampEditorScroll(); mirrorRenderNow(); }, 800);
     }, 120);
   }
+  window.addEventListener('orientationchange', function(){ _vvBaselineH=0; onViewportResize(); });
   window.addEventListener('resize', onViewportResize);
   if(window.visualViewport && window.visualViewport.addEventListener){
     window.visualViewport.addEventListener('resize', onViewportResize);
