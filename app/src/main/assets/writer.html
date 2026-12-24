@@ -210,6 +210,14 @@
     padding:8px var(--pad-r) calc(10px + env(safe-area-inset-bottom)) var(--pad-l);
     max-height:46vh;display:none;flex-direction:column}
   .ai-drawer.on{display:flex}
+  /* v1.4.0 F4：横屏宽版（可用宽≥720dp 且横屏）把查病句抽屉改成右侧栏，正文挤到左边不再被遮挡。
+     只有 #v-edit 挂 .sift-dock 时生效；竖屏 / 窄横屏永远不挂这个类 → 100% 保持 10407 原样（底部抽屉）。 */
+  #v-edit.sift-dock main{padding-right:320px}
+  #v-edit.sift-dock .ai-drawer.on{left:auto;right:0;top:0;bottom:0;width:320px;max-height:none;
+    border-top:none;border-left:1px solid var(--bd);box-shadow:-8px 0 28px rgba(0,0,0,.18);
+    padding:8px 12px calc(10px + env(safe-area-inset-bottom)) 12px}
+  /* 全屏字数胶囊给右侧栏让位（只在分栏时） */
+  #v-edit.sift-dock #statFloat{right:calc(320px + max(12px,env(safe-area-inset-right)))}
   .ai-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;flex:none}
   .ai-head .ai-title{font-size:13.5px;font-weight:600;color:var(--fg);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ai-head button{padding:4px 9px;font-size:12px}
@@ -4318,7 +4326,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10411）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10412）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5012,6 +5020,7 @@
     if(aiState.jumpTimer){ clearTimeout(aiState.jumpTimer); aiState.jumpTimer = 0; }
     aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;   // P2-2：收起后高亮缓存作废
     if(aiDrawerEl){ aiDrawerEl.classList.remove('on'); aiDrawerEl.innerHTML = ''; }
+    applySiftDock();   // F4：先撤掉分栏（正文宽度复原），再清底部 padding
     mirrorSetPadBottom(0);
     mirrorSchedule();
   }
@@ -5180,6 +5189,8 @@
 
   function renderAiDrawer(){
     if(!aiDrawerEl) return;
+    // F4：先把分栏状态对齐（横屏宽版才分栏），再挂 .on，避免用旧的宽度量抽屉
+    applySiftDock();
     if(!aiState.open){ aiDrawerEl.classList.remove('on'); return; }
     aiDrawerEl.classList.add('on');
 
@@ -5250,7 +5261,8 @@
         const l=aiDrawerEl.querySelector('.ai-list');
         if(l && listScrollBefore>0) l.scrollTop=listScrollBefore;
       }catch(e){}
-      mirrorSetPadBottom(((aiDrawerEl.offsetHeight || 220) + 24));
+      // F4：分栏时抽屉不遮底部，跳过底部 padding 那套（只在底部抽屉模式下才补 46vh 的让位）
+      mirrorSetPadBottom(_siftDocked ? 0 : ((aiDrawerEl.offsetHeight || 220) + 24));
     }
     mirrorSchedule();
 
@@ -5865,6 +5877,64 @@
     try{ document.addEventListener('visibilitychange',function(){ if(!document.hidden) applyBarCompact(); }); }catch(e){}
   }
   watchBarWidth();
+
+  // ---------------- 查病句右侧栏（v1.4.0 F4） ----------------
+  // 只在「横屏 且 可用宽≥720dp」时把 .ai-drawer 变成 320dp 右侧栏，正文挤到左边；
+  // 竖屏、窄横屏一律不挂 .sift-dock → 保持 10407 的底部抽屉，一个字都不改。
+  // 坑14：面板一开一关只让镜像层全量重算一次（靠 mirrorSchedule 合帧 + widthKey 更新）；
+  // 坑15：横竖切换靠 resize / orientationchange / matchMedia 再补一次 280ms 延迟重算，不靠一次性判断。
+  const SIFT_DOCK_MIN_W=720;
+  let _siftDocked=false, _siftRaf=0, _siftTimer=0;
+  function siftDockable(){
+    try{
+      if(window.matchMedia){
+        const mq=window.matchMedia('(min-width:'+SIFT_DOCK_MIN_W+'px) and (orientation:landscape)');
+        if(mq && typeof mq.matches==='boolean') return !!mq.matches;
+      }
+    }catch(e){}
+    const w=window.innerWidth||document.documentElement.clientWidth||0;
+    const h=window.innerHeight||document.documentElement.clientHeight||0;
+    return w>=SIFT_DOCK_MIN_W && w>h;
+  }
+  function applySiftDock(){
+    if(_siftRaf) return;
+    const run=function(){
+      _siftRaf=0;
+      try{
+        const want=!!(aiState && aiState.open) && siftDockable();
+        if(_siftDocked===want) return;         // 幂等：状态没变就不动 DOM、不重算
+        _siftDocked=want;
+        const v=$('#v-edit');
+        if(v) v.classList.toggle('sift-dock', want);
+        if(want){
+          mirrorSetPadBottom(0);               // 分栏不遮底部，跳过 46vh 让位
+        }else if(aiState && aiState.open){
+          // 横转竖 / 宽转窄：抽屉又变回底部抽屉，补回底部让位
+          mirrorSetPadBottom(((aiDrawerEl && (aiDrawerEl.offsetHeight || 220)) || 220) + 24);
+        }
+        mirrorSchedule();                      // 宽度变了一次 → 恰好一次全量重算
+      }catch(e){}
+    };
+    if(typeof requestAnimationFrame==='function') _siftRaf=requestAnimationFrame(run);
+    else _siftRaf=setTimeout(run,16);
+  }
+  function applySiftDockDelayed(){
+    if(_siftTimer) clearTimeout(_siftTimer);
+    _siftTimer=setTimeout(function(){ _siftTimer=0; applySiftDock(); },280);
+  }
+  function watchSiftDock(){
+    applySiftDock();
+    try{ window.addEventListener('resize',function(){ applySiftDock(); applySiftDockDelayed(); }); }catch(e){}
+    try{ window.addEventListener('orientationchange',function(){ applySiftDock(); applySiftDockDelayed(); }); }catch(e){}
+    try{
+      const mq=window.matchMedia('(min-width:'+SIFT_DOCK_MIN_W+'px) and (orientation:landscape)');
+      const onMq=function(){ applySiftDock(); };
+      if(mq.addEventListener) mq.addEventListener('change',onMq);
+      else if(mq.addListener) mq.addListener(onMq);
+    }catch(e){}
+    try{ document.addEventListener('visibilitychange',function(){ if(!document.hidden) applySiftDock(); }); }catch(e){}
+  }
+  watchSiftDock();
 
   $('#snapEntry').addEventListener('click',openSnapshots);
   $('#btnBookMore').addEventListener('click',function(){ if(S.bookId) bookMenu(S.bookId); });
