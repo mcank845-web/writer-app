@@ -301,32 +301,27 @@
   .thd-foot button:disabled{opacity:.45}
   .thd-empty{color:var(--sub);font-size:12.5px;padding:16px 0;line-height:1.8}
 
-  /* ---------- 开发者：数值行对齐（v1.3.8） ---------- */
+  /* ---------- 开发者：数值行两组式（v1.3.9：上行标签、下行控件） ---------- */
   .dev-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px;border-bottom:1px solid var(--bd)}
   .dev-top .tip{flex:1;min-width:9em;color:var(--sub);font-size:12.5px;line-height:1.5}
-  .dev-row{display:grid;grid-template-columns:1fr 96px 84px 92px;align-items:center;gap:6px;
-    padding:9px 0;border-bottom:1px solid var(--bd);font-size:13px}
-  .dev-row>label{min-width:0;color:var(--fg);font-size:12.5px;line-height:1.45;overflow-wrap:anywhere}
-  .dev-row input[type=number]{width:96px;min-width:0;text-align:right;font-family:inherit;font-size:13.5px;
+  .dev-row{display:block;padding:10px 12px 11px;border-bottom:1px solid var(--bd);font-size:13px}
+  .dev-row>label{display:block;color:var(--fg);font-size:13px;line-height:1.5;margin:0 0 6px}
+  .dev-row .ctl{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center}
+  .dev-row input[type=number]{width:100%;min-width:0;text-align:right;font-family:inherit;font-size:13.5px;
     padding:6px 8px;border-radius:8px;border:1px solid var(--bd);background:transparent;color:var(--fg);
     -webkit-appearance:none;appearance:none}
-  .dev-row .rng{color:var(--sub);font-size:11px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
-  .dev-row .rst{width:92px;font-size:12px;padding:5px 0;border-radius:8px;border:1px solid var(--bd);
-    background:transparent;color:var(--sub);white-space:nowrap;overflow:visible}
-  .dev-p{padding:10px 12px;border-bottom:1px solid var(--bd)}
-  .dev-phead{display:flex;align-items:center;gap:8px;margin-bottom:6px}
-  .dev-phead .nm{flex:1;min-width:0;color:var(--sub);font-size:13px;line-height:1.4}
-  .dev-phead button{font-size:12px;padding:5px 10px;border-radius:8px}
-  .dev-phead button.rst{color:var(--sub);border-color:var(--bd);white-space:nowrap}
-  .dev-p textarea{width:100%;min-height:86px;font-size:13px;line-height:1.55;border:1px solid var(--bd);
+  .dev-row .rng{color:var(--sub);font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .dev-row .rst{font-size:12px;padding:5px 10px;border-radius:8px;border:1px solid var(--bd);
+    background:transparent;color:var(--sub);white-space:nowrap}
+  .dev-p{padding:10px 12px 12px;border-bottom:1px solid var(--bd)}
+  .dev-p .nm{display:block;color:var(--sub);font-size:13px;line-height:1.5;margin:0 0 6px}
+  .dev-p textarea{display:block;width:100%;min-height:86px;font-size:13px;line-height:1.55;border:1px solid var(--bd);
     border-radius:10px;padding:8px;background:var(--card,var(--bar));color:var(--fg);font-family:inherit;resize:vertical}
+  .dev-pfoot{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}
+  .dev-pfoot button{font-size:12px;padding:5px 12px;border-radius:8px;white-space:nowrap}
+  .dev-pfoot button.rst{color:var(--sub);border-color:var(--bd)}
   .dev-io{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 12px}
   .dev-io .tip{flex:1;min-width:8em;color:var(--sub);font-size:12.5px}
-  @media (max-width:360px){
-    .dev-row{grid-template-columns:96px 1fr 92px;row-gap:6px}
-    .dev-row>label{grid-column:1 / -1}
-    .dev-row .rng{text-align:left}
-  }
 </style>
 </head>
 <body>
@@ -1637,7 +1632,7 @@
     if(masks.length){ masks[masks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     const cur = currentView();
-    if(cur==='item'){ show(vMem); memSetTab('set'); return true; }
+    if(cur==='item'){ backFromItem(); return true; }
     if(cur==='mem'){ show(vShelf); return true; }
     if(cur==='edit'){ goBookInternal(); return true; }
     if(cur==='set'){ show(vShelf); return true; }
@@ -3274,7 +3269,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.8（10308）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.9（10309）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4315,7 +4310,7 @@
       if(node && node.dataset && node.dataset.item) openItemDetail(node.dataset.item);
     });
     const itemBack=$('#btnItemBack');
-    if(itemBack) itemBack.addEventListener('click', function(){ show(vMem); memSetTab('set'); });
+    if(itemBack) itemBack.addEventListener('click', function(){ backFromItem(); });
 
     if($('#btnCatNewClose')) $('#btnCatNewClose').addEventListener('click', closeCatNew);
     if($('#btnCatNewCancel')) $('#btnCatNewCancel').addEventListener('click', closeCatNew);
@@ -4380,21 +4375,23 @@
     const pRows=DEV_PROMPT_KEYS.map(function(k){
       const d=DEV_DEFS[k];
       return '<div class="dev-p">'+
-        '<div class="dev-phead">'+
-          '<span class="nm">'+esc(d.label)+'</span>'+
+        '<span class="nm">'+esc(d.label)+'</span>'+
+        '<textarea id="devP_'+k+'"></textarea>'+
+        '<div class="dev-pfoot">'+
           '<button id="devSave_'+k+'">保存</button>'+
           '<button id="devReset_'+k+'" class="rst">恢复默认</button>'+
         '</div>'+
-        '<textarea id="devP_'+k+'"></textarea>'+
       '</div>';
     }).join('');
     const nRows=DEV_NUM_KEYS.map(function(k){
       const d=DEV_DEFS[k];
       return '<div class="dev-row">'+
         '<label for="devN_'+k+'">'+esc(d.label)+'</label>'+
-        '<input id="devN_'+k+'" type="number" min="'+d.min+'" max="'+d.max+'" step="'+(k==='temperature'?'0.1':'1')+'">'+
-        '<span class="rng">'+d.min+' ~ '+d.max+'</span>'+
-        '<button id="devReset_'+k+'" class="rst">恢复默认</button></div>';
+        '<div class="ctl">'+
+          '<input id="devN_'+k+'" type="number" min="'+d.min+'" max="'+d.max+'" step="'+(k==='temperature'?'0.1':'1')+'">'+
+          '<span class="rng">'+d.min+' ~ '+d.max+'</span>'+
+          '<button id="devReset_'+k+'" class="rst">恢复默认</button>'+
+        '</div></div>';
     }).join('');
 
     wrap.innerHTML=
@@ -4494,7 +4491,7 @@
     const prompts={}, params={};
     DEV_PROMPT_KEYS.forEach(function(k){ prompts[k]=devGet(k); });
     DEV_NUM_KEYS.forEach(function(k){ params[k]=devGet(k); });
-    const json=JSON.stringify({ app:'码字台', version:'1.3.8', prompts:prompts, params:params }, null, 2);
+    const json=JSON.stringify({ app:'码字台', version:'1.3.9', prompts:prompts, params:params }, null, 2);
     devIoDialog('导出配置', json, null, '复制');
   }
 
@@ -4581,7 +4578,7 @@
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
         if(!S.bookId){ toast('先打开一本书'); return; }
-        openItemDetail(null);
+        openItemDetail(null,'editor');
       }},
       c.status==='done'
         ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
@@ -5121,12 +5118,46 @@
   }
 
   // ---------- 条目详情 ----------
-  function openItemDetail(id){
+  function openItemDetail(id, from){
     mem.detailId=id||null;
     mem.detailNew=!id;
     if(!mem.detailNew && !mem.items.filter(function(it){ return it.id===id; }).length) return;
+    mem.entryFrom=(from==='editor')?'editor':'memory';
+    if(mem.entryFrom==='editor'){
+      mem.backEdit={
+        chId:S.chId||'',
+        selStart:(ed && typeof ed.selectionStart==='number')?ed.selectionStart:0,
+        selEnd:(ed && typeof ed.selectionEnd==='number')?ed.selectionEnd:0,
+        scrollTop:(ed && typeof ed.scrollTop==='number')?ed.scrollTop:0
+      };
+    }else{
+      mem.backEdit=null;
+      const t=(mem.tab==='thd')?'thd':'set';
+      mem.fromTab=t;
+      memSaveScroll(t);
+    }
     renderItemDetail();
     show(vItem);
+  }
+
+  // 从条目详情返回：编辑器进来就回正文，记忆页进来就回原来的 Tab 与滚动位置
+  function backFromItem(){
+    if(mem.entryFrom==='editor'){
+      const b=mem.backEdit||null;
+      show(vEdit);
+      if(ed){
+        try{
+          const st=b?b.selStart:0;
+          const en=b?b.selEnd:st;
+          ed.focus();
+          ed.setSelectionRange(st,en);
+          if(b && typeof ed.scrollTop==='number') ed.scrollTop=b.scrollTop;
+        }catch(e){}
+      }
+      return;
+    }
+    show(vMem);
+    memSetTab(mem.fromTab==='thd'?'thd':'set');
   }
 
   function renderItemDetail(){
@@ -5247,6 +5278,7 @@
     if(!ok) return;
     mem.cat=cat;
     renderMemTabs();
+    if(mem.entryFrom==='editor'){ backFromItem(); toast('已记下'); return; }
     show(vMem); memSetTab('set');
     toast('已保存');
   }
@@ -5259,7 +5291,7 @@
     const ok=await memSaveItems();
     if(!ok) return;
     renderMemTabs();
-    show(vMem); memSetTab('set');
+    backFromItem();
     toast('已删除');
   }
 
