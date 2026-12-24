@@ -30,6 +30,7 @@ import java.util.Set;
 public final class WriterFileStore {
 
     public static final int CURRENT_SCHEMA_VERSION = 2;
+    public static final long MAX_ROLLBACK_BYTES = 2L * 1024L * 1024L;
     public static final int SHARD_SIZE = 1000;
     public static final long RECYCLE_TTL_MS = 30L * 24L * 3600L * 1000L;
 
@@ -375,12 +376,12 @@ public final class WriterFileStore {
             }
         }
 
-        // 若旧 meta 里带了庞大 importRollback，单独挪到 rollback.json 避免继续撑大 index.json
+        // 若旧 meta 里带了庞大 importRollback，只提取摘要挪到 rollback.json（绝不写章节正文）
         if (meta.has("importRollback")) {
             Object rb = meta.remove("importRollback");
             if (rb instanceof JSONObject) {
                 try {
-                    AtomicFileOps.atomicWriteUtf8(rollbackFile, rb.toString());
+                    AtomicFileOps.atomicWriteUtf8(rollbackFile, slimRollbackSummary((JSONObject) rb).toString());
                 } catch (IOException ignored) {
                 }
             }
@@ -895,21 +896,31 @@ public final class WriterFileStore {
         snap.put("cfg", meta.opt("cfg"));
         snap.put("lastBackup", meta.opt("lastBackup"));
         if (rollbackFile.exists() && rollbackFile.isFile()) {
-            try {
-                String rbRaw = AtomicFileOps.stripUtf8Bom(
-                        new String(AtomicFileOps.readAllBytes(rollbackFile), StandardCharsets.UTF_8));
-                JSONObject rbObj = new JSONObject(rbRaw);
-                JSONObject rbSummary = new JSONObject();
-                rbSummary.put("at", rbObj.optLong("at", 0));
-                JSONArray rBooks = rbObj.optJSONArray("books");
-                rbSummary.put("booksCount", rBooks == null ? 0 : rBooks.length());
-                rbSummary.put("books", rBooks == null ? new JSONArray() : rBooks);
-                snap.put("importRollback", rbSummary);
-            } catch (Exception e) {
-                snap.put("importRollback", JSONObject.NULL);
+            long rbBytes = rollbackFile.length();
+            if (rbBytes > MAX_ROLLBACK_BYTES) {
+                AtomicFileOps.writeWarnLog(rootDir, "ROLLBACK_SKIPPED",
+                        "rollback.json 过大（" + rbBytes + " 字节），已跳过解析以防 OOM");
+                JSONObject rbCorrupt = new JSONObject();
+                rbCorrupt.put("corrupt", true);
+                rbCorrupt.put("size", rbBytes);
+                snap.put("importRollback", rbCorrupt);
+            } else {
+                try {
+                    String rbRaw = AtomicFileOps.stripUtf8Bom(
+                            new String(AtomicFileOps.readAllBytes(rollbackFile), StandardCharsets.UTF_8));
+                    JSONObject rbObj = new JSONObject(rbRaw);
+                    snap.put("importRollback", slimRollbackSummary(rbObj));
+                } catch (Exception e) {
+                    snap.put("importRollback", JSONObject.NULL);
+                }
             }
         } else {
-            snap.put("importRollback", meta.opt("importRollback"));
+            Object metaRb = meta.opt("importRollback");
+            if (metaRb instanceof JSONObject) {
+                snap.put("importRollback", slimRollbackSummary((JSONObject) metaRb));
+            } else {
+                snap.put("importRollback", JSONObject.NULL);
+            }
         }
 
         snap.put("evicted", meta.opt("evicted"));
@@ -1481,7 +1492,7 @@ public final class WriterFileStore {
                 if (k.isEmpty()) throw new IllegalArgumentException("meta key empty");
                 if ("importRollback".equals(k)) {
                     if (value.has("v") && value.opt("v") instanceof JSONObject) {
-                        AtomicFileOps.atomicWriteUtf8(rollbackFile, value.getJSONObject("v").toString());
+                        AtomicFileOps.atomicWriteUtf8(rollbackFile, slimRollbackSummary(value.getJSONObject("v")).toString());
                     } else {
                         AtomicFileOps.deleteWithBak(rollbackFile);
                     }
@@ -1625,6 +1636,81 @@ public final class WriterFileStore {
         return res;
     }
 
+    private static JSONArray slimRollbackBooks(JSONArray books) throws JSONException {
+        JSONArray out = new JSONArray();
+        if (books == null) return out;
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b == null || b.optLong("deletedAt", 0) > 0) continue;
+            JSONObject sb = new JSONObject();
+            sb.put("id", b.optString("id", ""));
+            sb.put("title", b.optString("title", "未命名"));
+            sb.put("chaptersCount", b.optInt("chaptersCount", b.optInt("chapterCount", 0)));
+            out.put(sb);
+        }
+        return out;
+    }
+
+    private static JSONObject slimRollbackSummary(JSONObject src) throws JSONException {
+        JSONObject out = new JSONObject();
+        if (src == null) return out;
+        out.put("at", src.optLong("at", 0));
+        JSONArray slimBooks = slimRollbackBooks(src.optJSONArray("books"));
+        int cnt = slimBooks.length();
+        if (cnt == 0 && src.optInt("booksCount", 0) > 0) cnt = src.optInt("booksCount", 0);
+        out.put("booksCount", cnt);
+        out.put("books", slimBooks);
+        return out;
+    }
+
+    /** 在不执行 JSONObject.toString() 分配大内存的前提下估算 UTF-8 字节大小，用于桥回传 8MB 护栏。 */
+    public static long estimateJsonUtf8Bytes(Object obj) {
+        if (obj == null || obj == JSONObject.NULL) return 4L;
+        if (obj instanceof Boolean) return 5L;
+        if (obj instanceof Number) return 20L;
+        if (obj instanceof String) {
+            String s = (String) obj;
+            long bytes = 2L;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < 0x80) {
+                    bytes += (c == '"' || c == '\\' || c < 0x20) ? 2L : 1L;
+                } else if (c < 0x800) {
+                    bytes += 2L;
+                } else if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    bytes += 4L;
+                    i++;
+                } else {
+                    bytes += 3L;
+                }
+            }
+            return bytes;
+        }
+        if (obj instanceof JSONObject) {
+            JSONObject jo = (JSONObject) obj;
+            long total = 2L;
+            java.util.Iterator<String> keys = jo.keys();
+            boolean first = true;
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (!first) total += 1L;
+                first = false;
+                total += estimateJsonUtf8Bytes(k) + 1L + estimateJsonUtf8Bytes(jo.opt(k));
+            }
+            return total;
+        }
+        if (obj instanceof JSONArray) {
+            JSONArray ja = (JSONArray) obj;
+            long total = 2L;
+            for (int i = 0; i < ja.length(); i++) {
+                if (i > 0) total += 1L;
+                total += estimateJsonUtf8Bytes(ja.opt(i));
+            }
+            return total;
+        }
+        return estimateJsonUtf8Bytes(String.valueOf(obj));
+    }
+
     public synchronized JSONObject saveImportRollback() {
         JSONObject res = new JSONObject();
         if (readonly) {
@@ -1639,7 +1725,10 @@ public final class WriterFileStore {
         try {
             JSONObject rb = new JSONObject();
             rb.put("at", System.currentTimeMillis());
-            rb.put("books", getActiveBooks());
+            JSONArray activeBooks = getActiveBooks();
+            JSONArray slimBooks = slimRollbackBooks(activeBooks);
+            rb.put("booksCount", slimBooks.length());
+            rb.put("books", slimBooks);
             JSONArray activeIds = new JSONArray();
             JSONArray books = indexState.optJSONArray("books");
             if (books != null) {
@@ -1662,10 +1751,18 @@ public final class WriterFileStore {
                     }
                 }
             }
-            rb.put("chapterIds", activeIds);
-            AtomicFileOps.atomicWriteUtf8(rollbackFile, rb.toString());
+            if (activeIds.length() <= 30000) {
+                rb.put("chapterIds", activeIds);
+            }
+            String rbStr = rb.toString();
+            if (rbStr.getBytes(StandardCharsets.UTF_8).length > MAX_ROLLBACK_BYTES) {
+                // 超出 2MB 时裁掉 chapterIds，严格保持摘要形态
+                rb.remove("chapterIds");
+                rbStr = rb.toString();
+            }
+            AtomicFileOps.atomicWriteUtf8(rollbackFile, rbStr);
             res.put("ok", true);
-            res.put("booksCount", rb.getJSONArray("books").length());
+            res.put("booksCount", slimBooks.length());
         } catch (Exception e) {
             try {
                 res.put("ok", false);
@@ -1690,6 +1787,14 @@ public final class WriterFileStore {
             if (!rollbackFile.exists() || !rollbackFile.isFile()) {
                 res.put("ok", false);
                 res.put("msg", "没有可用的回滚快照");
+                return res;
+            }
+            long rbBytes = rollbackFile.length();
+            if (rbBytes > MAX_ROLLBACK_BYTES) {
+                AtomicFileOps.writeWarnLog(rootDir, "ROLLBACK_SKIPPED",
+                        "restoreImportRollback 跳过过大 rollback.json（" + rbBytes + " 字节）");
+                res.put("ok", false);
+                res.put("msg", "回滚快照过大（" + rbBytes + " 字节），已拒绝加载以防内存溢出");
                 return res;
             }
             String raw = AtomicFileOps.stripUtf8Bom(

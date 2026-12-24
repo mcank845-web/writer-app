@@ -54,7 +54,7 @@
     padding:18px max(16px,env(safe-area-inset-right)) var(--ed-pad-b,max(140px,38vh)) max(16px,env(safe-area-inset-left));
     font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em;word-spacing:normal;
     text-indent:0;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:8}
-  .ed-mirror{z-index:1;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;
+  .ed-mirror{z-index:1;height:auto;min-height:100%;overflow:visible;pointer-events:none;user-select:none;-webkit-user-select:none;
     color:var(--fg);will-change:transform}
   .ed-mirror .ed-p{margin:0;padding:0}
   .ed-mirror .ed-sp{overflow:hidden;pointer-events:none}
@@ -3459,7 +3459,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.12（10312）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.13（10313）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';

@@ -360,15 +360,56 @@ public final class MainActivity extends Activity {
         }
     }
 
+    public static final int MAX_BRIDGE_PAYLOAD = 8 * 1024 * 1024;
+
     private void sendJsResult(int reqId, boolean ok, Object payload) {
         if (webView == null) return;
         final String jsArg;
         if (payload == null) {
             jsArg = "null";
-        } else if (payload instanceof JSONObject || payload instanceof JSONArray) {
-            jsArg = escapeJsText(payload.toString());
         } else {
-            jsArg = jsQuote(String.valueOf(payload));
+            long estBytes = (payload instanceof JSONObject || payload instanceof JSONArray)
+                    ? WriterFileStore.estimateJsonUtf8Bytes(payload)
+                    : WriterFileStore.estimateJsonUtf8Bytes(String.valueOf(payload));
+            if (estBytes > MAX_BRIDGE_PAYLOAD) {
+                String mbStr = String.format(java.util.Locale.US, "%.1f", estBytes / (1024.0d * 1024.0d));
+                AtomicFileOps.writeWarnLog(
+                        new File(getFilesDir(), "writer_data"),
+                        "RESP_TOO_LARGE",
+                        "reqId=" + reqId + " 响应约 " + mbStr + " MB（超过 8 MB），已拒绝回传"
+                );
+                JSONObject errObj = new JSONObject();
+                try {
+                    errObj.put("ok", false);
+                    errObj.put("msg", "响应过大（" + mbStr + " MB），已拒绝回传");
+                } catch (org.json.JSONException ignored) {
+                }
+                jsArg = escapeJsText(errObj.toString());
+                ok = true;
+            } else if (payload instanceof JSONObject || payload instanceof JSONArray) {
+                String raw = payload.toString();
+                byte[] utf8 = raw.getBytes(StandardCharsets.UTF_8);
+                if (utf8.length > MAX_BRIDGE_PAYLOAD) {
+                    String mbStr = String.format(java.util.Locale.US, "%.1f", utf8.length / (1024.0d * 1024.0d));
+                    AtomicFileOps.writeWarnLog(
+                            new File(getFilesDir(), "writer_data"),
+                            "RESP_TOO_LARGE",
+                            "reqId=" + reqId + " 序列化后 " + mbStr + " MB（超过 8 MB），已拒绝回传"
+                    );
+                    JSONObject errObj = new JSONObject();
+                    try {
+                        errObj.put("ok", false);
+                        errObj.put("msg", "响应过大（" + mbStr + " MB），已拒绝回传");
+                    } catch (org.json.JSONException ignored) {
+                    }
+                    jsArg = escapeJsText(errObj.toString());
+                    ok = true;
+                } else {
+                    jsArg = escapeJsText(raw);
+                }
+            } else {
+                jsArg = jsQuote(String.valueOf(payload));
+            }
         }
         final String script = "window.__writerCb && window.__writerCb(" + reqId + "," + ok + "," + jsArg + ")";
         webView.post(() -> {
