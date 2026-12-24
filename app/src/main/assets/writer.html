@@ -1495,7 +1495,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500 };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5 };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -2307,6 +2307,9 @@
         toast('排版修正未保存');
       }
     }
+    if(typeof maybeRunAutoSummaryForBook==='function'){
+      maybeRunAutoSummaryForBook(c.bookId, Number(c.seq)||0, 'open');
+    }
   }
   function goBook(){
     if(!hasNativeBridge() && currentView()==='edit' && navDepth>0){
@@ -2927,6 +2930,12 @@
     }
 
     const r=await evict(c.bookId,false);
+
+    if(S.cfg && S.cfg.summaryMode==='finalize' && typeof autoGenerateChapterSummaryQuiet==='function'){
+      autoGenerateChapterSummaryQuiet(c.id, 'finalize');
+    }else if(S.cfg && S.cfg.summaryMode==='every' && typeof maybeRunAutoSummaryForBook==='function'){
+      maybeRunAutoSummaryForBook(c.bookId, Number(c.seq)||0, 'finalize');
+    }
 
     renderEditStat();
     $('#btnFinal').textContent='已定稿';
@@ -4661,8 +4670,15 @@
           '<span style="font-size:12px;color:var(--sub)">前</span><input id="setSumCount" type="number" min="1" max="20" step="1" style="width:52px">'+
           '<span style="font-size:12px;color:var(--sub)">章 · 上限</span><input id="setSumMax" type="number" min="100" max="8000" step="100" style="width:72px">'+
           '<span style="font-size:12px;color:var(--sub)">字</span></div>'+
-        '<div class="set-row"><label>自动摘要</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--sub)">'+
-          '<input id="setSumAuto" type="checkbox" disabled>预留开关（暂为手动生成，不自动触发）</label></div>'+
+        '<div class="set-row" style="align-items:flex-start"><label style="padding-top:4px">摘要生成时机</label>'+
+          '<div id="setSumModeGroup" style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--fg)">'+
+            '<label style="width:auto;display:flex;align-items:center;gap:6px"><input type="radio" name="setSumMode" value="manual">1 · 不自动（仅手动点「生成摘要」）</label>'+
+            '<label style="width:auto;display:flex;align-items:center;gap:6px"><input type="radio" name="setSumMode" value="finalize">2 · 定稿时自动生成本章摘要</label>'+
+            '<label style="width:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><input type="radio" name="setSumMode" value="lag">3 · 写到本章后第'+
+              '<input id="setSumLagX" type="text" inputmode="numeric" pattern="[0-9]*" style="width:52px;text-align:center">章时（自动补第 N 章）</label>'+
+            '<label style="width:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><input type="radio" name="setSumMode" value="every">4 · 每'+
+              '<input id="setSumEveryX" type="text" inputmode="numeric" pattern="[0-9]*" style="width:52px;text-align:center">章生成一次（已有摘要跳过）</label>'+
+          '</div></div>'+
         '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
         '<div class="set-row" style="gap:8px">'+
           '<button id="setAiSave" class="pri" style="flex:1">保存 AI 设置</button>'+
@@ -4721,7 +4737,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.7（20007）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.8（20008）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4752,6 +4768,53 @@
         this.value = String(n); S.cfg.summaryMaxChars = n; saveCfg();
       });
     }
+    const sumModeRadios = setBodyEl.querySelectorAll('input[name="setSumMode"]');
+    const sumLagIn = setBodyEl.querySelector('#setSumLagX');
+    const sumEveryIn = setBodyEl.querySelector('#setSumEveryX');
+    function syncSumXVisibility(){
+      const m = (S.cfg && S.cfg.summaryMode) || 'manual';
+      const showInputs = (m === 'lag' || m === 'every');
+      if(sumLagIn) sumLagIn.style.display = showInputs ? '' : 'none';
+      if(sumEveryIn) sumEveryIn.style.display = showInputs ? '' : 'none';
+    }
+    const curSumMode = (S.cfg && ['manual','finalize','lag','every'].indexOf(S.cfg.summaryMode)>=0) ? S.cfg.summaryMode : 'manual';
+    if(S.cfg) S.cfg.summaryMode = curSumMode;
+    Array.prototype.forEach.call(sumModeRadios, function(r){
+      r.checked = (r.value === curSumMode);
+      r.addEventListener('change', function(){
+        if(!this.checked) return;
+        S.cfg.summaryMode = this.value;
+        saveCfg();
+        syncSumXVisibility();
+      });
+    });
+    function bindStrictPositiveIntInput(el, cfgKey){
+      if(!el) return;
+      el.value = String((S.cfg && Number(S.cfg[cfgKey]) > 0) ? Math.floor(Number(S.cfg[cfgKey])) : 5);
+      el.addEventListener('input', function(){
+        const clean = String(this.value||'').replace(/[^0-9]/g, '');
+        if(clean !== this.value){
+          this.value = clean;
+          toast('只能输入正整数');
+        }
+      });
+      el.addEventListener('change', function(){
+        const raw = String(this.value||'').replace(/[^0-9]/g, '');
+        if(!raw || Number(raw) < 1){
+          const fallback = (S.cfg && Number(S.cfg[cfgKey]) > 0) ? Math.floor(Number(S.cfg[cfgKey])) : 5;
+          this.value = String(fallback);
+          toast('已拦截非法输入，仅保留数字（≥1）');
+          return;
+        }
+        const n = Math.max(1, Math.min(200, parseInt(raw, 10) || 5));
+        this.value = String(n);
+        S.cfg[cfgKey] = n;
+        saveCfg();
+      });
+    }
+    bindStrictPositiveIntInput(sumLagIn, 'summaryLagX');
+    bindStrictPositiveIntInput(sumEveryIn, 'summaryEveryX');
+    syncSumXVisibility();
     const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
     const aiTestRow = setBodyEl.querySelector('#setAiTestRow');
     const aiTestMsg = setBodyEl.querySelector('#setAiTestMsg');
@@ -7250,6 +7313,108 @@
   function summaryOfChapter(chId){
     return (mem.summaries||[]).filter(function(s){ return s && s.chapterId===chId; })[0] || null;
   }
+  const _autoSumInFlight = new Set();
+  async function autoGenerateChapterSummaryQuiet(chId, reason){
+    try{
+      if(X.readonly || !chId || _autoSumInFlight.has(chId)) return false;
+      if(!mem.loaded){ try{ await memLoad(); }catch(e){ return false; } }
+      if(summaryOfChapter(chId)){
+        devLog('AUTO_SUM', 'skip exists ch=' + String(chId).slice(0,8), 'I');
+        return false;
+      }
+      const c = S.chapters[chId];
+      if(!c || c.deletedAt) return false;
+      let body = (S.chId===chId && ed) ? (ed.value||'') : (c.content||'');
+      if(!body && (hasNativeBridge() || window.__WRITER_BRIDGE__)){
+        try{
+          const lr = await bridgeCall('loadChapter', { chapterId:chId });
+          if(lr && lr.ok && lr.chapter && typeof lr.chapter.content==='string') body = lr.chapter.content;
+        }catch(e){}
+      }
+      if(cn(body) < 10){
+        devLog('AUTO_SUM', 'skip empty ch=' + String(chId).slice(0,8), 'I');
+        return false;
+      }
+      _autoSumInFlight.add(chId);
+      const reqId = 'asum_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+      const res = await bridgeCall('aiSummarize', {
+        reqId: reqId,
+        chapterId: chId,
+        chapterTitle: c.title || '未命名',
+        text: body,
+        dev: devCheckPayload()
+      });
+      if(!res || !res.ok || !String(res.summary||'').trim()){
+        devLog('AUTO_SUM', 'fail reason=' + (reason||'?') + ' ch=' + String(chId).slice(0,8), 'W');
+        return false;
+      }
+      if(summaryOfChapter(chId)) return false;
+      const rec = {
+        chapterId: chId,
+        bookId: c.bookId || S.bookId || '',
+        seq: Number(c.seq) || 0,
+        title: c.title || '未命名',
+        text: String(res.summary||'').trim(),
+        at: Date.now()
+      };
+      mem.summaries.push(rec);
+      const ok = await memWriteFile('summaries',
+        (mem.summaries||[]).map(function(s){ return JSON.stringify(s); }).join('\n') + ((mem.summaries&&mem.summaries.length)?'\n':''));
+      if(!ok){
+        const pos = mem.summaries.indexOf(rec);
+        if(pos >= 0) mem.summaries.splice(pos, 1);
+        devLog('AUTO_SUM', 'save-fail ch=' + String(chId).slice(0,8), 'W');
+        return false;
+      }
+      devLog('AUTO_SUM', 'ok reason=' + (reason||'?') + ' ch=' + String(chId).slice(0,8) + ' len=' + rec.text.length, 'I');
+      return true;
+    }catch(e){
+      devLog('AUTO_SUM', 'err ' + String((e&&e.message)||e).slice(0,80), 'W');
+      return false;
+    }finally{
+      _autoSumInFlight.delete(chId);
+    }
+  }
+  async function maybeRunAutoSummaryForBook(bookId, curSeq, trigger){
+    try{
+      if(X.readonly || !bookId || !S.cfg) return;
+      const mode = S.cfg.summaryMode || 'manual';
+      if(mode !== 'lag' && mode !== 'every') return;
+      if(!mem.loaded){ try{ await memLoad(); }catch(e){ return; } }
+      const chs = chaptersOf(bookId).slice().sort(function(a,b){ return (Number(a.seq)||0) - (Number(b.seq)||0); });
+      if(!chs.length) return;
+      const effSeq = curSeq > 0 ? curSeq : (Number(chs[chs.length-1].seq)||0);
+      const targets = [];
+      if(mode === 'lag'){
+        const x = Math.max(1, Math.floor(Number(S.cfg.summaryLagX) || 5));
+        const cutoff = effSeq - x;
+        if(cutoff < 1) return;
+        for(let i=0;i<chs.length;i++){
+          const ch = chs[i];
+          const sq = Number(ch.seq)||0;
+          if(sq >= 1 && sq <= cutoff && !summaryOfChapter(ch.id) && !_autoSumInFlight.has(ch.id)){
+            targets.push(ch.id);
+          }
+        }
+      }else if(mode === 'every'){
+        const x = Math.max(1, Math.floor(Number(S.cfg.summaryEveryX) || 5));
+        const blockEnd = Math.floor(effSeq / x) * x;
+        if(blockEnd < x) return;
+        for(let i=0;i<chs.length;i++){
+          const ch = chs[i];
+          const sq = Number(ch.seq)||0;
+          if(sq >= 1 && sq <= blockEnd && !summaryOfChapter(ch.id) && !_autoSumInFlight.has(ch.id)){
+            targets.push(ch.id);
+          }
+        }
+      }
+      for(let k=0;k<targets.length && k<3;k++){
+        await autoGenerateChapterSummaryQuiet(targets[k], mode + ':' + (trigger||''));
+      }
+    }catch(e){
+      devLog('AUTO_SUM', 'batch-err ' + String((e&&e.message)||e).slice(0,80), 'W');
+    }
+  }
   function buildPrevSummariesForChapter(bookId, curSeq){
     if(!bookId) return [];
     const nCap=Math.max(1, Math.min(20, (S.cfg&&S.cfg.summaryCount)||5));
@@ -8827,7 +8992,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.7', versionCode:20007 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.8', versionCode:20008 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
