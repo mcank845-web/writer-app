@@ -1666,6 +1666,8 @@ public final class MainActivity extends Activity {
             file = "threads.jsonl";
         } else if ("summaries".equals(name)) {
             file = "summaries.jsonl";
+        } else if ("memHistory".equals(name)) {
+            file = "mem-history.jsonl";
         } else {
             return null;
         }

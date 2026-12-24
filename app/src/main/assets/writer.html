@@ -530,6 +530,7 @@
       <button id="btnCatAdd" class="catchip add" data-cat="__add">＋</button>
       <button id="btnCatSort" class="sortbtn">按书籍</button>
       <button id="btnMemAiExtract" class="sortbtn" type="button">AI 抽取</button>
+      <button id="btnMemHistory" class="sortbtn" type="button">历史/回滚</button>
     </div>
     <main id="memSetMain"><div class="list" id="catList"></div></main>
     <button class="fab" id="btnItemAdd" aria-label="新增条目">＋</button>
@@ -4740,6 +4741,7 @@
           '<label style="display:flex;align-items:center;gap:4px"><input id="setBakKey" type="checkbox">包含 API Key（换设备时再开）</label>'+
         '</div>'+
         '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
+        '<div class="set-row"><label>记忆回滚</label><span style="flex:1;color:var(--sub)">查看最近设定/伏笔/大类版本（不碰正文）</span><button id="setMemHistory" type="button">历史/回滚</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">本地调试服务（仅开发者版）</div><div class="set-card" id="setDbgCard">'+
@@ -4752,7 +4754,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.11（20011）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.12（20012）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5154,6 +5156,8 @@
     if(_bakMemIn){ _bakMemIn.addEventListener('change', _bakToggle); }
     if(_bakKeyIn){ _bakKeyIn.addEventListener('change', _bakToggle); }
     setBodyEl.querySelector('#setViewLogs').addEventListener('click', showLogsModal);
+    const setMemHistBtn = setBodyEl.querySelector('#setMemHistory');
+    if(setMemHistBtn) setMemHistBtn.addEventListener('click', openMemHistoryModal);
   }
 
   function openAiSettings(){ openSettingsPage(); }
@@ -6444,6 +6448,7 @@
     if($('#btnThdNewSave')) $('#btnThdNewSave').addEventListener('click', saveThreadNew);
     if(thdNewMaskEl) thdNewMaskEl.addEventListener('click', function(e){ if(e.target===thdNewMaskEl) closeThreadNew(); });
     if($('#btnMemAiExtract')) $('#btnMemAiExtract').addEventListener('click', openAiExtractFromMem);
+    if($('#btnMemHistory')) $('#btnMemHistory').addEventListener('click', openMemHistoryModal);
   })();
 
 
@@ -8378,6 +8383,65 @@
     });
   }
 
+  // ---------------- v2.0.12 B5：记忆编辑器快照与回滚（上限 20 份，不碰正文，写回失败回退） ----------------
+  const MEM_HISTORY_KEEP = 20;
+  let memCommitted = null;   // 最近一次已落盘的 { categories, items, threads } 克隆
+  let memHistoryCache = null;
+
+  function cloneMemSnapshot(){
+    return {
+      categories: (mem.cats||[]).map(function(c){
+        return { key:c.key, name:c.name, desc:c.desc||'', builtin:!!c.builtin, createdAt:c.createdAt||0 };
+      }),
+      items: JSON.parse(JSON.stringify(mem.items||[])),
+      threads: JSON.parse(JSON.stringify(mem.threads||[]))
+    };
+  }
+  function memParseHistory(text){
+    const out=[];
+    String(text||'').split('\n').forEach(function(line){
+      const t=line.trim();
+      if(!t) return;
+      try{
+        const o=JSON.parse(t);
+        if(o && o.id && Array.isArray(o.items) && Array.isArray(o.threads) && Array.isArray(o.categories)) out.push(o);
+      }catch(e){}
+    });
+    return out.slice(-MEM_HISTORY_KEEP);
+  }
+  async function loadMemHistoryList(){
+    try{
+      const raw = await memReadFile('memHistory');
+      memHistoryCache = memParseHistory(raw);
+    }catch(e){
+      if(!Array.isArray(memHistoryCache)) memHistoryCache = [];
+    }
+    return memHistoryCache;
+  }
+  async function recordMemPreSnapshot(label){
+    if(X.readonly || !memCommitted) return;
+    try{
+      const hist = Array.isArray(memHistoryCache) ? memHistoryCache.slice() : await loadMemHistoryList();
+      const prev = memCommitted;
+      const snap = {
+        id: 'mh_' + uid(),
+        at: Date.now(),
+        label: label || '修改前快照',
+        catsCount: (prev.categories||[]).length,
+        itemsCount: (prev.items||[]).filter(function(x){ return x && !x.deletedAt; }).length,
+        threadsCount: (prev.threads||[]).filter(function(x){ return x && !x.deletedAt; }).length,
+        categories: prev.categories,
+        items: prev.items,
+        threads: prev.threads
+      };
+      hist.push(snap);
+      const trimmed = hist.slice(-MEM_HISTORY_KEEP);
+      const jsonl = trimmed.map(function(h){ return JSON.stringify(h); }).join('\n') + (trimmed.length?'\n':'');
+      const ok = await memWriteFile('memHistory', jsonl);
+      if(ok) memHistoryCache = trimmed;
+    }catch(e){}
+  }
+
   async function memLoad(){
     if(mem.loading) return;
     mem.loading=true;
@@ -8393,31 +8457,114 @@
       const keys=mem.cats.map(function(c){ return c.key; });
       if(keys.indexOf(mem.cat)<0) mem.cat=mem.cats.length?mem.cats[0].key:'character';
       if(S.cfg && (S.cfg.memSort==='book'||S.cfg.memSort==='name'||S.cfg.memSort==='time')) mem.sort=S.cfg.memSort;
+      memCommitted = cloneMemSnapshot();
       mem.loaded=true;
     }catch(e){}
     mem.loading=false;
     renderMemTabs();
   }
 
-  async function memSaveCats(){
+  async function memSaveCats(skipSnap){
+    const prevSnap = memCommitted;
     const rows=mem.cats.map(function(c){
       return { key:c.key, name:c.name, desc:c.desc||'', builtin:!!c.builtin, createdAt:c.createdAt||0 };
     });
     const ok=await memWriteFile('categories', JSON.stringify(rows));
-    if(!ok) toast('大类没保存成功：存储不可写');
-    return ok;
+    if(!ok){ toast('大类没保存成功：存储不可写'); return false; }
+    if(!skipSnap && prevSnap){ await recordMemPreSnapshot('修改大类前'); }
+    memCommitted = cloneMemSnapshot();
+    return true;
   }
-  async function memSaveItems(){
+  async function memSaveItems(skipSnap){
+    const prevSnap = memCommitted;
     const txt=mem.items.map(function(it){ return JSON.stringify(it); }).join('\n')+(mem.items.length?'\n':'');
     const ok=await memWriteFile('items', txt);
-    if(!ok) toast('条目没保存成功：存储不可写');
-    return ok;
+    if(!ok){ toast('条目没保存成功：存储不可写'); return false; }
+    if(!skipSnap && prevSnap){ await recordMemPreSnapshot('修改设定前'); }
+    memCommitted = cloneMemSnapshot();
+    return true;
   }
-  async function memSaveThreads(){
+  async function memSaveThreads(skipSnap){
+    const prevSnap = memCommitted;
     const txt=mem.threads.map(function(t){ return JSON.stringify(t); }).join('\n')+(mem.threads.length?'\n':'');
     const ok=await memWriteFile('threads', txt);
-    if(!ok) toast('伏笔没保存成功：存储不可写');
-    return ok;
+    if(!ok){ toast('伏笔没保存成功：存储不可写'); return false; }
+    if(!skipSnap && prevSnap){ await recordMemPreSnapshot('修改伏笔前'); }
+    memCommitted = cloneMemSnapshot();
+    return true;
+  }
+
+  async function rollbackMemToSnapshot(snap){
+    if(guardReadonly()) return false;
+    if(!snap) return false;
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const before = cloneMemSnapshot();
+    const beforeCatsText = JSON.stringify(before.categories);
+    const beforeItemsText = before.items.map(function(it){ return JSON.stringify(it); }).join('\n')+(before.items.length?'\n':'');
+    const beforeThreadsText = before.threads.map(function(t){ return JSON.stringify(t); }).join('\n')+(before.threads.length?'\n':'');
+
+    const targetCatsText = JSON.stringify(snap.categories||[]);
+    const targetItemsText = (snap.items||[]).map(function(it){ return JSON.stringify(it); }).join('\n')+((snap.items&&snap.items.length)?'\n':'');
+    const targetThreadsText = (snap.threads||[]).map(function(t){ return JSON.stringify(t); }).join('\n')+((snap.threads&&snap.threads.length)?'\n':'');
+
+    const ok1 = await memWriteFile('categories', targetCatsText);
+    const ok2 = ok1 ? await memWriteFile('items', targetItemsText) : false;
+    const ok3 = ok2 ? await memWriteFile('threads', targetThreadsText) : false;
+    if(!ok1 || !ok2 || !ok3){
+      if(ok1) await memWriteFile('categories', beforeCatsText);
+      if(ok2) await memWriteFile('items', beforeItemsText);
+      toast('回滚失败：存储写回未成功，已保持原样');
+      return false;
+    }
+    await recordMemPreSnapshot('回滚前备份');
+    mem.cats = memParseCats(targetCatsText);
+    mem.items = memParseItems(targetItemsText);
+    mem.threads = memParseThreads(targetThreadsText);
+    const keys = mem.cats.map(function(c){ return c.key; });
+    if(keys.indexOf(mem.cat)<0) mem.cat = mem.cats.length ? mem.cats[0].key : 'character';
+    memCommitted = cloneMemSnapshot();
+    renderMemTabs();
+    devLog('B5_MEM_ROLLBACK', 'ok items='+mem.items.length+' threads='+mem.threads.length, 'I');
+    toast('已回滚记忆到 '+fmtTime(snap.at)+'（正文未改动）');
+    return true;
+  }
+
+  async function openMemHistoryModal(){
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const list = (await loadMemHistoryList()).slice().reverse();
+    const mask = document.createElement('div'); mask.className='mask'; mask.id='memHistMask';
+    mask.style.cssText='align-items:center;justify-content:center;padding:14px';
+    const card = document.createElement('div'); card.className='modal-card';
+    card.style.cssText='max-width:520px;width:100%;max-height:85vh;display:flex;flex-direction:column';
+    const rowsHtml = list.length
+      ? list.map(function(h, idx){
+          return '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg)">'+
+            '<div style="flex:1;min-width:0">'+
+              '<div style="font-size:13px;font-weight:600">'+esc(fmtTime(h.at))+' · '+esc(h.label||'记忆快照')+'</div>'+
+              '<div style="font-size:12px;color:var(--sub)">大类 '+(h.catsCount||0)+' · 设定 '+(h.itemsCount||0)+' · 伏笔 '+(h.threadsCount||0)+'</div>'+
+            '</div>'+
+            '<button type="button" class="pri mem-rb-btn" data-i="'+idx+'" style="padding:6px 10px;font-size:12px">恢复这版</button>'+
+          '</div>';
+        }).join('')
+      : '<div style="color:var(--sub);font-size:13px;padding:14px 4px">暂无历史快照（每次增改删设定、伏笔或大类前会自动保留最近 '+MEM_HISTORY_KEEP+' 版）。</div>';
+    card.innerHTML =
+      '<h3>记忆历史与回滚（最多 '+MEM_HISTORY_KEEP+' 份）</h3>'+
+      '<p class="hint" style="margin:0 0 8px">恢复仅还原设定 / 伏笔 / 大类，绝不触碰任何章节正文。</p>'+
+      '<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;max-height:54vh">'+rowsHtml+'</div>'+
+      '<div class="btns" style="margin-top:10px"><button id="btnMemHistClose">关闭</button></div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnMemHistClose').addEventListener('click', function(){ mask.remove(); });
+    Array.prototype.forEach.call(card.querySelectorAll('.mem-rb-btn'), function(btn){
+      btn.addEventListener('click', async function(){
+        const h = list[parseInt(btn.dataset.i, 10)];
+        if(!h) return;
+        if(!memConfirm('确定把记忆（设定/伏笔/大类）回滚到「'+fmtTime(h.at)+'」版本？\n（仅动记忆，绝不改任何章节正文）')) return;
+        const ok = await rollbackMemToSnapshot(h);
+        if(ok) mask.remove();
+      });
+    });
   }
 
   function memCatByKey(key){
@@ -9298,7 +9445,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.11', versionCode:20011 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.12', versionCode:20012 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
