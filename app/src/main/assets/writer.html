@@ -2032,7 +2032,7 @@
         parts.push(lines[i]);
         i++;
         let n=0;
-        while(i<lines.length && lines[i].replace(/[ \t\u3000]/g,'')==='' && n<IMG_BLOCK_MAX_FILL){
+        while(i<lines.length && lines[i]==='' && n<IMG_BLOCK_MAX_FILL){
           parts.push('');
           i++; n++;
         }
@@ -2394,15 +2394,33 @@
     const availH=Math.max(150, (ed.clientHeight||520)*1.55);
     const desired=Math.min(w*ratio, availH);
     const fill=Math.max(1, Math.min(IMG_BLOCK_MAX_FILL, Math.round(desired/lh)-1));
-    const pos=ed.selectionStart|0;
+    let pos=Math.max(0, Math.min(v.length, ed.selectionStart|0));
+    // v1.4.13 G1：若光标正好停在已有插图标记行或它的占位空行里，先把落点顺延到该插图块末尾，绝不把旧图的占位拆断，也不会把新图嵌进标记行
+    const curLines=mirrorSplitLines(v);
+    for(let li=0;li<curLines.length;li++){
+      const cblk=imgBlockAt(curLines, li);
+      if(!cblk) continue;
+      const bStart=curLines[cblk.start].start;
+      const bEnd=curLines[cblk.last].end;
+      if(pos>=bStart && pos<=bEnd){ pos=bEnd; break; }
+      li=cblk.last;
+    }
     const nl=v.indexOf('\n',pos);
     const at=nl<0?v.length:nl;
-    const block='\n'+marker+'\n'.repeat(fill);
-    const nv=v.slice(0,at)+block+v.slice(at);
+    const tail=v.slice(at);
+    // 确保图片占位行正下方始终有一行带缩进的独立可编辑段落（不按回车即可直接打字，且不与标记行或下一段粘连）
+    const reuseTailBlank=/^\n[ \t\u3000]*$/.test(tail);
+    const prefix=(at===0 && !v)?'':'\n';
+    const block=prefix+marker+'\n'.repeat(fill)+(reuseTailBlank?'':'\n\u3000\u3000');
+    const nv=v.slice(0,at)+block+tail;
     pushHist(v);
     programmatic=true; ed.value=nv; programmatic=false; syncLastEdValue();
     let caret=at+block.length;
-    if(caret<nv.length && nv.charAt(caret)==='\n') caret++;
+    if(reuseTailBlank){
+      if(caret<nv.length && nv.charAt(caret)==='\n') caret++;
+      while(caret<nv.length && (nv.charAt(caret)==='\u3000'||nv.charAt(caret)===' '||nv.charAt(caret)==='\t')) caret++;
+    }
+    try{ ed.focus(); }catch(e){}
     try{ ed.setSelectionRange(caret,caret); }catch(e){}
     mirrorReset(); scheduleSave(); renderEditStat(' · 未保存');
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
@@ -2447,6 +2465,19 @@
   }
   function imgIdAtPoint(clientX, clientY){
     try{
+      // v1.4.13 G1：先按镜像层真实 .ed-img DOM 矩形精确命中，图下可编辑行绝不误判为图片区域
+      if(edMirrorEl){
+        const boxes=edMirrorEl.querySelectorAll('.ed-img[data-img]');
+        if(boxes && boxes.length){
+          for(let bi=0;bi<boxes.length;bi++){
+            const r=boxes[bi].getBoundingClientRect();
+            if(r && r.height>0 && clientY>=r.top && clientY<=r.bottom && clientX>=r.left && clientX<=r.right){
+              return boxes[bi].getAttribute('data-img')||null;
+            }
+          }
+          if(mirrorState.mode==='full') return null;
+        }
+      }
       const m=lineMetricsForTap();
       const rect=ed.getBoundingClientRect();
       let y=(clientY-rect.top)+(ed.scrollTop||0)-imgPadTop();
@@ -2465,8 +2496,6 @@
         }
       }
       if(!id) return null;
-      // v1.4.0 F2：图片盒子下面那一行不再算图片区（那是留给光标的真空行），
-      // 点它要正常放光标，不能弹「查看大图」，否则图片下方就打不了字。
       const blk=imgBlockAt(m.lines, mi);
       if(blk && i>blk.last) return null;
       return id;
@@ -4326,7 +4355,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10412）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.13（10413）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
