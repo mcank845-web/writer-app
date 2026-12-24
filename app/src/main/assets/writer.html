@@ -44,6 +44,9 @@
   #btnSave.ok{color:#fff;background:var(--ok);border-color:var(--ok)}
   #btnSave.err{color:#fff;background:var(--danger);border-color:var(--danger)}
   #btnSave.ok:disabled,#btnSave.err:disabled{opacity:1}
+  /* v1.4.0 F1：可用宽 <600dp 时，「保存」「插图」收进 ⋯ 菜单，顶栏不再横向溢出。
+     只做 display:none，不改任何按钮功能；横屏/宽屏（≥600dp）保持 10407 的全展开。 */
+  body.bar-compact #btnSave,body.bar-compact #btnImg{display:none}
   /* v1.4.0 P1-2：保存箱入口只在章节最顶端（标题下），不进段落 */
   .snapbar{margin-top:2px}
   #snapEntry{display:inline-block;font-size:12px;line-height:1.2;color:var(--sub);background:var(--card);
@@ -4280,7 +4283,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10407）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10408）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5703,7 +5706,7 @@
   function showChapterMoreSheet(){
     const c=S.chapters[S.chId];
     if(!c) return;
-    sheet(c.title||'未命名',[
+    const acts=[
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
@@ -5717,7 +5720,13 @@
       { label:'一键导出（.docx + .txt）', fn:function(){ exportOneClick(c.id); }},
       { label:'分开导出 ▸', fn:function(){ showExportSplitSheet(c); }},
       { label:'更多 ▸', fn:function(){ showExtraMoreSheet(); }}
-    ]);
+    ];
+    // v1.4.0 F1：顶栏收起了「保存」「插图」时，在这张菜单里补回来（全名，保存排第一项）
+    if(isBarCompact()){
+      acts.unshift({ label:'插入插图', fn:function(){ insertImage(); } });
+      acts.unshift({ label:'保存', fn:function(){ manualSave(); } });
+    }
+    sheet(c.title||'未命名', acts);
   }
   $('#btnMore').addEventListener('click', showChapterMoreSheet);
   $('#btnFinal').addEventListener('click',finalize);
@@ -5725,6 +5734,57 @@
   $('#btnRedo').addEventListener('click',doRedo);
   $('#btnSave').addEventListener('click',manualSave);
   $('#btnImg').addEventListener('click',insertImage);
+
+  // ---------------- 顶栏收纳（v1.4.0 F1） ----------------
+  // 可用宽 < 600dp 时把「保存」「插图」收进 ⋯；≥600dp 全展开（横屏保持 10407 原样）。
+  // 横竖切换靠 resize / orientationchange / matchMedia 三处一起重算，并补一次延迟重算，
+  // 避免 WebView 刚转完屏还报旧宽度（坑 15：布局状态残留）。
+  const BAR_COMPACT_MAX=600;
+  let _barApplied=null, _barRaf=0, _barTimer=0;
+  function barWidth(){
+    const w=window.innerWidth||document.documentElement.clientWidth||0;
+    return (typeof w==='number'&&isFinite(w))?w:0;
+  }
+  function isBarCompact(){
+    const w=barWidth();
+    return w>0 && w<BAR_COMPACT_MAX;
+  }
+  function applyBarCompact(){
+    if(_barRaf) return;
+    const run=function(){
+      _barRaf=0;
+      try{
+        const on=isBarCompact();
+        if(document.body) document.body.classList.toggle('bar-compact', on);
+        if(_barApplied===null || _barApplied!==on){
+          _barApplied=on;
+          // 顶栏高度不变（只是少了两个按钮，行高由其余按钮撑着），正文区不用重排；
+          // 但收起/展开那一瞬间滚动手感会变，顺手让虚拟渲染按新宽度对齐一次。
+          if(typeof mirrorSchedule==='function') mirrorSchedule();
+        }
+      }catch(e){}
+    };
+    if(typeof requestAnimationFrame==='function') _barRaf=requestAnimationFrame(run);
+    else _barRaf=setTimeout(run,16);
+  }
+  function applyBarCompactDelayed(){
+    if(_barTimer) clearTimeout(_barTimer);
+    _barTimer=setTimeout(function(){ _barTimer=0; applyBarCompact(); },280);
+  }
+  function watchBarWidth(){
+    applyBarCompact();
+    try{ window.addEventListener('resize',function(){ applyBarCompact(); applyBarCompactDelayed(); }); }catch(e){}
+    try{ window.addEventListener('orientationchange',function(){ applyBarCompact(); applyBarCompactDelayed(); }); }catch(e){}
+    try{
+      const mq=window.matchMedia('(max-width:'+(BAR_COMPACT_MAX-1)+'px)');
+      const onMq=function(){ applyBarCompact(); };
+      if(mq.addEventListener) mq.addEventListener('change',onMq);
+      else if(mq.addListener) mq.addListener(onMq);
+    }catch(e){}
+    // 打开编辑页（切回 App）时再对一次，防止后台转屏没收到事件
+    try{ document.addEventListener('visibilitychange',function(){ if(!document.hidden) applyBarCompact(); }); }catch(e){}
+  }
+  watchBarWidth();
 
   $('#snapEntry').addEventListener('click',openSnapshots);
   $('#btnBookMore').addEventListener('click',function(){ if(S.bookId) bookMenu(S.bookId); });
