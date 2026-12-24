@@ -241,7 +241,9 @@ public final class AtomicFileOps {
                     prev = prev.substring(prev.length() - 16384);
                 }
             }
-            String line = utcPlus8Ymd(System.currentTimeMillis()) + " [" + tag + "] " + msg + "\n";
+            // v1.4.19 H3：去掉行首重复的日期前缀。JS 侧日志本来就带完整时间戳（2026-12-12T20:32:35.819+08:00），
+            // 再在前面加一遍 20261212 是重复信息；crash-latest.txt 的时间戳没重复，不动。
+            String line = "[" + tag + "] " + msg + "\n";
             atomicWriteLogFile(warnFile, prev + line);
         } catch (Throwable ignored) {
         }
