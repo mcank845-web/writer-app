@@ -1429,7 +1429,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto' };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500 };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -3181,6 +3181,7 @@
       acts.push({ label:'去定稿', fn:function(){ openChapter(id); }});
     }
     acts.push({ label:'导出这章 txt', fn:function(){ exportById(id); }});
+    acts.push({ label:'章节摘要', fn:function(){ openChapterSummaryModal(id); }});
     acts.push({ label:'上移', fn:async function(){
       if(idx<=0) return toast('已经是最前了');
       const prev=list[idx-1], t=prev.seq;
@@ -4585,6 +4586,12 @@
           '</div></div>'+
         '<div class="set-row"><label>多轮自检</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
           '<input id="setAiMulti" type="checkbox">开启（最多 3 轮，第 2/3 轮去重）</label></div>'+
+        '<div class="set-row"><label>摘要上下文</label>'+
+          '<span style="font-size:12px;color:var(--sub)">前</span><input id="setSumCount" type="number" min="1" max="20" step="1" style="width:52px">'+
+          '<span style="font-size:12px;color:var(--sub)">章 · 上限</span><input id="setSumMax" type="number" min="100" max="8000" step="100" style="width:72px">'+
+          '<span style="font-size:12px;color:var(--sub)">字</span></div>'+
+        '<div class="set-row"><label>自动摘要</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--sub)">'+
+          '<input id="setSumAuto" type="checkbox" disabled>预留开关（暂为手动生成，不自动触发）</label></div>'+
         '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
         '<div class="set-row" style="gap:8px">'+
           '<button id="setAiSave" class="pri" style="flex:1">保存 AI 设置</button>'+
@@ -4634,7 +4641,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.3（20003）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.4（20004）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4648,6 +4655,22 @@
     const aiModelSel = setBodyEl.querySelector('#setAiModelSel');
     const aiModelMsg = setBodyEl.querySelector('#setAiModelMsg');
     const aiMultiIn = setBodyEl.querySelector('#setAiMulti');
+    const sumCountIn = setBodyEl.querySelector('#setSumCount');
+    const sumMaxIn = setBodyEl.querySelector('#setSumMax');
+    if(sumCountIn){
+      sumCountIn.value = String((S.cfg && S.cfg.summaryCount) || 5);
+      sumCountIn.addEventListener('change', function(){
+        const n = Math.max(1, Math.min(20, parseInt(this.value, 10) || 5));
+        this.value = String(n); S.cfg.summaryCount = n; saveCfg();
+      });
+    }
+    if(sumMaxIn){
+      sumMaxIn.value = String((S.cfg && S.cfg.summaryMaxChars) || 1500);
+      sumMaxIn.addEventListener('change', function(){
+        const n = Math.max(100, Math.min(8000, parseInt(this.value, 10) || 1500));
+        this.value = String(n); S.cfg.summaryMaxChars = n; saveCfg();
+      });
+    }
     const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
     const aiTestRow = setBodyEl.querySelector('#setAiTestRow');
     const aiTestMsg = setBodyEl.querySelector('#setAiTestMsg');
@@ -5255,10 +5278,16 @@
     };
 
     try{
+      if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+      const chatBookId = S.bookId || '';
+      const chatPrevSum = chatBookId ? buildPrevSummariesForChapter(chatBookId, 999999) : [];
       const res = await bridgeCall('aiChat', {
         reqId: reqId,
         deepThink: !!chatState.deepThink,
         messages: ses.messages.map(function(m){ return { role:m.role, text:m.text }; }),
+        prevSummaries: chatPrevSum,
+        summaryCount: (S.cfg && S.cfg.summaryCount) || 5,
+        summaryMaxChars: (S.cfg && S.cfg.summaryMaxChars) || 1500,
         dev: devChatPayload()
       });
       delete _aiStreamState[reqId];
@@ -5701,6 +5730,8 @@
           }
         };
 
+        const curChObj = S.chapters[aiState.chId] || {};
+        const prevSumArr = buildPrevSummariesForChapter(curChObj.bookId || S.bookId || '', Number(curChObj.seq) || 0);
         const payload = {
           reqId: reqId,
           chapterId: aiState.chId,
@@ -5708,6 +5739,9 @@
           sentences: sentences.map(function(x){ return { p:x.p, s:x.s, text:x.text }; }),
           round: r,
           seen: (r > 1 && multiRound) ? promptSeen.slice() : [],
+          prevSummaries: prevSumArr,
+          summaryCount: (S.cfg && S.cfg.summaryCount) || 5,
+          summaryMaxChars: (S.cfg && S.cfg.summaryMaxChars) || 1500,
           dev: devCheckPayload()
         };
         const res = await bridgeCall('aiCheck', payload);
@@ -5996,6 +6030,7 @@
     };
     try{
       devLog('FN', 'aiCheckConflicts in ch=' + String(cfState.chId).slice(0,8) + ' items=' + items.length + ' threads=' + threads.length);
+      const cfPrevSum = buildPrevSummariesForChapter(S.bookId, Number(ch.seq) || 0);
       const res = await bridgeCall('aiCheckConflicts', {
         reqId: reqId,
         bookId: S.bookId,
@@ -6006,6 +6041,9 @@
         sentences: sentences.map(function(x){ return { p:x.p, s:x.s, text:x.text }; }),
         items: items.map(function(it){ return { id:it.id, category:it.category, name:it.name, desc:it.desc||'' }; }),
         threads: threads.map(function(t){ return { id:t.id, text:t.text||'', resolved:!!t.resolved }; }),
+        prevSummaries: cfPrevSum,
+        summaryCount: (S.cfg && S.cfg.summaryCount) || 5,
+        summaryMaxChars: (S.cfg && S.cfg.summaryMaxChars) || 1500,
         dev: devCheckPayload()
       });
       delete _aiStreamState[reqId];
@@ -6381,6 +6419,7 @@
     const acts=[
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
       { label:'AI 检查设定冲突', fn:function(){ openAiConflictCheck(); }},
+      { label:'章节摘要', fn:function(){ openChapterSummaryModal(c.id); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
         if(!S.bookId){ toast('先打开一本书'); return; }
@@ -6968,7 +7007,7 @@
     };
   }
 
-  const mem={ loaded:false, loading:false, cats:[], items:[], threads:[], cat:'character',
+  const mem={ loaded:false, loading:false, cats:[], items:[], threads:[], summaries:[], cat:'character',
     sort:'book', detailId:null, detailNew:false, editingCat:null, thdOpen:{ un:true, rs:false }, flashTimer:null,
     tab:'set', tabReady:false, scrollSet:0, scrollThd:0 };
   const _memFiles={ categories:'', items:'', threads:'' };
@@ -7035,6 +7074,145 @@
     return out;
   }
   function memParseThreads(text){ return memParseItems(text); }
+  function memParseSummaries(text){
+    const out=[];
+    String(text||'').split('\n').forEach(function(line){
+      const t=line.trim();
+      if(!t) return;
+      try{ const o=JSON.parse(t); if(o && o.chapterId && o.bookId) out.push(o); }catch(e){}
+    });
+    return out;
+  }
+  async function memSaveSummaries(){
+    const txt=(mem.summaries||[]).map(function(s){ return JSON.stringify(s); }).join('\n')+((mem.summaries&&mem.summaries.length)?'\n':'');
+    const ok=await memWriteFile('summaries', txt);
+    if(!ok) toast('摘要没保存成功：存储不可写');
+    return ok;
+  }
+  function summaryOfChapter(chId){
+    return (mem.summaries||[]).filter(function(s){ return s && s.chapterId===chId; })[0] || null;
+  }
+  function buildPrevSummariesForChapter(bookId, curSeq){
+    if(!bookId) return [];
+    const nCap=Math.max(1, Math.min(20, (S.cfg&&S.cfg.summaryCount)||5));
+    const cCap=Math.max(100, Math.min(8000, (S.cfg&&S.cfg.summaryMaxChars)||1500));
+    const rows=(mem.summaries||[]).filter(function(s){
+      if(!s || s.bookId!==bookId || !String(s.text||'').trim()) return false;
+      if(curSeq>0 && Number(s.seq)>0) return Number(s.seq) < curSeq;
+      return true;
+    }).sort(function(a,b){ return (Number(a.seq)||0) - (Number(b.seq)||0); });
+    const sliced=rows.slice(Math.max(0, rows.length-nCap));
+    const out=[];
+    let used=0;
+    for(let i=0;i<sliced.length;i++){
+      const r=sliced[i];
+      let txt=String(r.text||'').replace(/\s+/g,' ').trim();
+      const rem=cCap-used;
+      if(rem<=0) break;
+      if(txt.length>rem){ txt=txt.slice(0, rem)+'…'; used=cCap; }
+      else used+=txt.length;
+      out.push({ chapterId:r.chapterId, bookId:r.bookId, seq:r.seq||0, title:r.title||'', text:txt, at:r.at||0 });
+      if(used>=cCap) break;
+    }
+    return out;
+  }
+  async function openChapterSummaryModal(chId){
+    const c=S.chapters[chId];
+    if(!c){ toast('找不到这一章'); return; }
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    let body=(S.chId===chId && ed) ? (ed.value||'') : (c.content||'');
+    if(!body && (hasNativeBridge() || window.__WRITER_BRIDGE__)){
+      try{
+        const lr=await bridgeCall('loadChapter',{ chapterId:chId });
+        if(lr && lr.ok && lr.chapter && typeof lr.chapter.content==='string') body=lr.chapter.content;
+      }catch(e){}
+    }
+    const existing=summaryOfChapter(chId);
+    const mask=document.createElement('div'); mask.className='mask'; mask.id='sumModal';
+    mask.style.alignItems='center'; mask.style.padding='14px';
+    const card=document.createElement('div'); card.className='modal-card';
+    card.style.maxWidth='520px'; card.style.width='100%';
+    card.innerHTML=
+      '<h3>章节摘要 · '+esc(c.title||'未命名')+'</h3>'+
+      '<p class="hint" id="sumHint" style="margin:0 0 8px">摘要存于 files/memory/summaries.jsonl；查病句 / 对话 / 一致性检查会自动带上最近 '+((S.cfg&&S.cfg.summaryCount)||5)+' 章摘要（不改写正文）。</p>'+
+      '<textarea id="sumText" style="width:100%;height:150px;font-family:inherit;font-size:14px;line-height:1.55;padding:9px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);resize:vertical" placeholder="点下方「生成摘要」或手动填写…"></textarea>'+
+      '<div class="btns" style="flex-direction:row;flex-wrap:wrap;margin-top:10px">'+
+        '<button id="btnSumGen">生成摘要</button>'+
+        '<button id="btnSumSave" class="pri">保存摘要</button>'+
+        '<button id="btnSumDel" class="danger"'+(existing?'':' style="display:none"')+'>删除摘要</button>'+
+        '<button id="btnSumClose">关闭</button>'+
+      '</div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    const ta=card.querySelector('#sumText');
+    const hintEl=card.querySelector('#sumHint');
+    const btnGen=card.querySelector('#btnSumGen');
+    const btnSave=card.querySelector('#btnSumSave');
+    const btnDel=card.querySelector('#btnSumDel');
+    ta.value=existing ? (existing.text||'') : '';
+    card.addEventListener('click',function(e){ e.stopPropagation(); });
+    mask.addEventListener('click',function(){ mask.remove(); });
+    card.querySelector('#btnSumClose').addEventListener('click',function(){ mask.remove(); });
+    btnGen.addEventListener('click', async function(){
+      if(!String(body||'').trim()){ toast('这章还是空的，没法生成摘要'); return; }
+      btnGen.disabled=true;
+      const oldTxt=ta.value;
+      const reqId='sum_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
+      let acc='';
+      _aiStreamState[reqId]={ chunks:0, done:false, onChunk:function(_t, d){ acc+=String(d||''); ta.value=acc; } };
+      hintEl.textContent='正在调用 AI 生成摘要（未点保存前不会覆盖原记录）…';
+      try{
+        devLog('FN', 'aiSummarize in ch='+String(chId).slice(0,8));
+        const res=await bridgeCall('aiSummarize',{
+          reqId:reqId, chapterId:chId, chapterTitle:c.title||'未命名', text:body, dev:devCheckPayload()
+        });
+        delete _aiStreamState[reqId];
+        if(!res || !res.ok){
+          ta.value=oldTxt;
+          hintEl.textContent='生成失败：'+((res&&res.error)||'offline');
+          toast((res&&res.error)||'生成摘要失败');
+        }else{
+          ta.value=res.summary || acc;
+          hintEl.textContent='已生成建议摘要，请审阅后点「保存摘要」落盘。';
+          devLog('FN', 'aiSummarize out len='+String(ta.value||'').length);
+        }
+      }catch(e){
+        delete _aiStreamState[reqId];
+        ta.value=oldTxt;
+        hintEl.textContent='生成异常：'+((e&&e.message)||'offline');
+        toast('生成摘要异常');
+      }finally{
+        btnGen.disabled=false;
+      }
+    });
+    btnSave.addEventListener('click', async function(){
+      if(guardReadonly()) return;
+      const txt=String(ta.value||'').trim();
+      if(!txt){ toast('摘要不能为空；若想移除请点「删除摘要」'); return; }
+      const rec={ chapterId:chId, bookId:c.bookId||S.bookId||'', seq:Number(c.seq)||0, title:c.title||'未命名', text:txt, at:Date.now() };
+      const idx=(mem.summaries||[]).findIndex(function(x){ return x && x.chapterId===chId; });
+      const prev=(idx>=0)?mem.summaries[idx]:null;
+      if(idx>=0) mem.summaries[idx]=rec; else mem.summaries.push(rec);
+      const ok=await memSaveSummaries();
+      if(!ok){
+        if(idx>=0) mem.summaries[idx]=prev; else mem.summaries.pop();
+        return;
+      }
+      btnDel.style.display='';
+      hintEl.textContent='已保存（'+txt.length+' 字）。';
+      toast('摘要已保存');
+    });
+    btnDel.addEventListener('click', async function(){
+      if(guardReadonly()) return;
+      const idx=(mem.summaries||[]).findIndex(function(x){ return x && x.chapterId===chId; });
+      if(idx<0) return;
+      const removed=mem.summaries.splice(idx, 1)[0];
+      const ok=await memSaveSummaries();
+      if(!ok){ mem.summaries.splice(idx, 0, removed); return; }
+      ta.value=''; btnDel.style.display='none';
+      hintEl.textContent='已删除该章摘要（正文不受任何影响）。';
+      toast('摘要已删除');
+    });
+  }
 
   async function memLoad(){
     if(mem.loading) return;
@@ -7043,9 +7221,11 @@
       const tc=await memReadFile('categories');
       const ti=await memReadFile('items');
       const tt=await memReadFile('threads');
+      const ts=await memReadFile('summaries');
       mem.cats=memParseCats(tc);
       mem.items=memParseItems(ti);
       mem.threads=memParseThreads(tt);
+      mem.summaries=memParseSummaries(ts);
       const keys=mem.cats.map(function(c){ return c.key; });
       if(keys.indexOf(mem.cat)<0) mem.cat=mem.cats.length?mem.cats[0].key:'character';
       if(S.cfg && (S.cfg.memSort==='book'||S.cfg.memSort==='name'||S.cfg.memSort==='time')) mem.sort=S.cfg.memSort;

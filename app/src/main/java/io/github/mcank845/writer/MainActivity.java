@@ -918,7 +918,7 @@ public final class MainActivity extends Activity {
                 return;
             }
 
-            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op)) {
+            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op) || "aiSummarize".equals(op)) {
                 aiNetExecutor.execute(() -> {
                     String aiReqId = String.valueOf(reqId);
                     try {
@@ -931,9 +931,14 @@ public final class MainActivity extends Activity {
                             p.put("reqId", aiReqId);
                         }
                         final String cbReqId = aiReqId;
-                        JSONObject res = "aiCheckConflicts".equals(op)
-                                ? aiService.aiCheckConflicts(p, (id, delta) -> sendAiChunk(id, delta))
-                                : aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
+                        JSONObject res;
+                        if ("aiCheckConflicts".equals(op)) {
+                            res = aiService.aiCheckConflicts(p, (id, delta) -> sendAiChunk(id, delta));
+                        } else if ("aiSummarize".equals(op)) {
+                            res = aiService.aiSummarize(p, (id, delta) -> sendAiChunk(id, delta));
+                        } else {
+                            res = aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
+                        }
                         sendAiDone(cbReqId, res);
                         sendJsResult(reqId, true, res);
                     } catch (Throwable t) {
@@ -945,6 +950,7 @@ public final class MainActivity extends Activity {
                             err.put("error", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
                             err.put("issues", new JSONArray());
                             err.put("conflicts", new JSONArray());
+                            err.put("summary", "");
                         } catch (Exception ignored) {
                         }
                         sendAiDone(aiReqId, err);
@@ -1560,6 +1566,8 @@ public final class MainActivity extends Activity {
             file = "items.jsonl";
         } else if ("threads".equals(name)) {
             file = "threads.jsonl";
+        } else if ("summaries".equals(name)) {
+            file = "summaries.jsonl";
         } else {
             return null;
         }

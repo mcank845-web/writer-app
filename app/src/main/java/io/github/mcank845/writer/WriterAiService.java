@@ -83,6 +83,11 @@ public final class WriterAiService {
     public static final int DEFAULT_MAX_ISSUES = 20;
     public static final int MAX_CONFLICT_ITEMS = 50;
     public static final int MAX_CONFLICT_THREADS = 30;
+    public static final int DEFAULT_SUMMARY_COUNT = 5;
+    public static final int DEFAULT_SUMMARY_MAX_CHARS = 1500;
+    public static final String SUMMARY_SYSTEM_PROMPT =
+            "你是小说章节摘要助手。请把这一章的正文浓缩为一句到一段（80~250字）的客观剧情摘要。\n" +
+            "要求：写清关键人物、地点、事件推进与结尾钩子；不要点评、不要加引号标题、不要改写正文，直接输出纯文本摘要。";
     public static final String CONFLICT_SYSTEM_PROMPT =
             "你是长篇小说设定一致性检查助手。只读分析正文与设定条目/伏笔之间是否存在矛盾。\n" +
             "只输出 JSON：{\"conflicts\":[{\"itemId\":\"设定id\",\"name\":\"设定名\",\"quote\":\"正文原句\",\"chapterId\":\"章id\",\"p\":段号,\"s\":句号,\"kind\":\"冲突类型\",\"note\":\"一句话说明\"}]}\n" +
@@ -650,6 +655,14 @@ public final class WriterAiService {
                 ? SYSTEM_PROMPT : cfg.checkSystem;
         String userPrompt = buildUserPrompt(sentences, rawText, round, seenArr, validKeys,
                 cfg.checkUserTpl, cfg.checkExtra);
+        String prevSumBlock = formatPrevSummariesBlock(
+                payload != null ? payload.optJSONArray("prevSummaries") : null,
+                payload != null ? payload.optInt("summaryCount", DEFAULT_SUMMARY_COUNT) : DEFAULT_SUMMARY_COUNT,
+                payload != null ? payload.optInt("summaryMaxChars", DEFAULT_SUMMARY_MAX_CHARS) : DEFAULT_SUMMARY_MAX_CHARS
+        );
+        if (!prevSumBlock.isEmpty()) {
+            userPrompt = prevSumBlock + "\n\n" + userPrompt;
+        }
         int promptChars = sysPrompt.length() + userPrompt.length();
 
         String key = readKey();
@@ -756,6 +769,14 @@ public final class WriterAiService {
                 validKeys,
                 validItemIds
         );
+        String prevSumBlock = formatPrevSummariesBlock(
+                payload != null ? payload.optJSONArray("prevSummaries") : null,
+                payload != null ? payload.optInt("summaryCount", DEFAULT_SUMMARY_COUNT) : DEFAULT_SUMMARY_COUNT,
+                payload != null ? payload.optInt("summaryMaxChars", DEFAULT_SUMMARY_MAX_CHARS) : DEFAULT_SUMMARY_MAX_CHARS
+        );
+        if (!prevSumBlock.isEmpty()) {
+            userPrompt = prevSumBlock + "\n\n" + userPrompt;
+        }
         int promptChars = CONFLICT_SYSTEM_PROMPT.length() + userPrompt.length();
 
         String key = readKey();
@@ -1025,6 +1046,141 @@ public final class WriterAiService {
             }
         }
         return clean;
+    }
+
+    /** v2.0.4 A2：把前序章节摘要按条数与总字数双上限拼成只读上下文块（超长必截断）。 */
+    static String formatPrevSummariesBlock(JSONArray prevSummaries, int maxCount, int maxChars) {
+        if (prevSummaries == null || prevSummaries.length() == 0) return "";
+        int nCap = Math.max(1, Math.min(20, maxCount <= 0 ? DEFAULT_SUMMARY_COUNT : maxCount));
+        int cCap = Math.max(100, Math.min(8000, maxChars <= 0 ? DEFAULT_SUMMARY_MAX_CHARS : maxChars));
+        List<JSONObject> rows = new ArrayList<>();
+        for (int i = 0; i < prevSummaries.length(); i++) {
+            JSONObject o = prevSummaries.optJSONObject(i);
+            if (o == null) continue;
+            String txt = o.optString("text", "").replace('\r', ' ').replace('\n', ' ').trim();
+            if (txt.isEmpty()) continue;
+            rows.add(o);
+        }
+        if (rows.isEmpty()) return "";
+        int start = Math.max(0, rows.size() - nCap);
+        StringBuilder sb = new StringBuilder();
+        sb.append("【前情摘要（供上下文参考，勿当成当前章正文）】\n");
+        int used = 0;
+        for (int i = start; i < rows.size(); i++) {
+            JSONObject o = rows.get(i);
+            int seq = o.optInt("seq", 0);
+            String title = o.optString("title", "").trim();
+            String txt = o.optString("text", "").replace('\r', ' ').replace('\n', ' ').trim();
+            String prefix = "第" + (seq > 0 ? seq : (i + 1)) + "章"
+                    + (title.isEmpty() ? "" : ("《" + title + "》")) + "：";
+            int remain = cCap - used;
+            if (remain <= 0) break;
+            if (txt.length() > remain) {
+                txt = txt.substring(0, remain) + "…";
+                sb.append(prefix).append(txt).append('\n');
+                used = cCap;
+                break;
+            }
+            sb.append(prefix).append(txt).append('\n');
+            used += txt.length();
+        }
+        return sb.toString().trim();
+    }
+
+    /** v2.0.4 A2：手动生成单章摘要（只返回建议文本，由前端确认后再落盘 summaries.jsonl）。 */
+    public JSONObject aiSummarize(JSONObject payload, StreamCallback callback) {
+        long t0 = System.currentTimeMillis();
+        String reqId = payload != null ? payload.optString("reqId", "") : "";
+        String chapterId = payload != null ? payload.optString("chapterId", "") : "";
+        String chapterTitle = payload != null ? payload.optString("chapterTitle", "") : "";
+        String rawText = payload != null ? payload.optString("text", "") : "";
+        int maxSummaryChars = payload != null ? Math.max(60, Math.min(800, payload.optInt("maxSummaryChars", 300))) : 300;
+        AiCfg cfg = applyDevOverride(toAiCfg(readCfgObject(), null),
+                payload != null ? payload.optJSONObject("dev") : null);
+
+        int bodyCap = Math.max(500, cfg.readChapterMaxChars);
+        String body = rawText == null ? "" : rawText.trim();
+        if (body.length() > bodyCap) {
+            body = body.substring(0, bodyCap) + "\n…(正文超长，已截断)";
+        }
+        String userPrompt = "【章节标题】" + (chapterTitle == null ? "未命名" : chapterTitle)
+                + "\n【正文】\n" + body;
+        int promptChars = SUMMARY_SYSTEM_PROMPT.length() + userPrompt.length();
+
+        String key = readKey();
+        if (key.isEmpty()) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_NO_KEY",
+                    "生成摘要未配置 key，已阻止网络请求 chapterId=" + chapterId);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            JSONObject fail = buildFailureResult("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, "接口地址（Base URL）未填写", usage, false);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+        if (cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            JSONObject fail = buildFailureResult("rejected", 400, "未指定模型名", usage, false);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+
+        String replyText = "";
+        try {
+            replyText = providerFor(cfg).chatStream(
+                    cfg, key, SUMMARY_SYSTEM_PROMPT, userPrompt, Math.min(cfg.maxTokens, 1000), false, callback, reqId);
+            String clean = replyText == null ? "" : replyText.trim();
+            if (clean.length() > maxSummaryChars) {
+                clean = clean.substring(0, maxSummaryChars) + "…";
+            }
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, true, null);
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("summary", clean);
+            ok.put("usage", usage);
+            ok.put("error", JSONObject.NULL);
+            return ok;
+        } catch (ProviderException pe) {
+            writeLastFail(cfg.provider, pe.status, reqId, System.currentTimeMillis() - t0, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            JSONObject fail = buildFailureResult(pe.errKind, pe.status, pe.getMessage(), usage, true);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        } catch (SocketTimeoutException te) {
+            String msg = "网络请求超时（offline）";
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(te.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        } catch (IOException ioe) {
+            String msg = "网络异常（offline）：" + ioe.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(ioe.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        } catch (Exception e) {
+            AtomicFileOps.writeCrashLog(logRootDir, e);
+            String msg = "摘要异常（offline）：" + e.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(e.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("summary", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
     }
 
     private void writeLastFail(
@@ -2217,6 +2373,15 @@ public final class WriterAiService {
         cfg = applyDevOverride(cfg, payload != null ? payload.optJSONObject("dev") : null);
         String chatSystem = (cfg.chatSystem == null || cfg.chatSystem.trim().isEmpty())
                 ? CHAT_SYSTEM_PROMPT : cfg.chatSystem;
+        // v2.0.4 A2：自由对话按需附上最近几章摘要（受条数与总字数上限约束）
+        String prevSumBlock = formatPrevSummariesBlock(
+                payload != null ? payload.optJSONArray("prevSummaries") : null,
+                payload != null ? payload.optInt("summaryCount", DEFAULT_SUMMARY_COUNT) : DEFAULT_SUMMARY_COUNT,
+                payload != null ? payload.optInt("summaryMaxChars", DEFAULT_SUMMARY_MAX_CHARS) : DEFAULT_SUMMARY_MAX_CHARS
+        );
+        if (!prevSumBlock.isEmpty()) {
+            chatSystem = chatSystem + "\n\n" + prevSumBlock;
+        }
 
         JSONArray inputMsgs = payload != null ? payload.optJSONArray("messages") : null;
         JSONArray convMsgs = new JSONArray();
