@@ -103,6 +103,9 @@
   /* bindSheetScrollHint 会给 .sheet 切 scrollable：没到底时加深外阴影提示还能滚（不盖住列表内容） */
   .sheet.scrollable{box-shadow:0 -14px 34px rgba(0,0,0,.26)}
   .sheet .sheet-cancel{flex:none;margin-top:4px}
+  .sheet .sheet-foot{display:flex;gap:8px;flex:none;margin-top:4px}
+  .sheet .sheet-foot button{flex:1;margin:0}
+  .sheet .sheet-back{color:var(--acc);background:rgba(166,124,82,.12)}
   .sheet button{display:block;width:100%;text-align:center;border:none;border-radius:10px;
     padding:14px;font-size:16px;margin:4px 0}
   .sheet button:active{background:rgba(0,0,0,.07)}
@@ -527,7 +530,7 @@
   // 所以红字进不了字数统计、导出、备份、撤销栈。
   const MIRROR_VIRTUAL_CHARS=20000;   // 超过这个字数改走窗口渲染
   // 可视区前后各多渲染的段数：原 MIRROR_WINDOW_PAD=20，v1.3.7 起读开发者配置 windowSegments（默认 20）
-  const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null};
+  const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null,retryCount:0};
 
   function mirrorSplitLines(text){
     const out=[]; let pos=0;
@@ -657,7 +660,6 @@
   }
 
   function mirrorRenderVirtual(lines,ranges,text){
-    if(!ed || (ed.clientHeight||0)<60) return;
     const wkey=(ed.offsetWidth||ed.clientWidth)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.mw+'|'+S.cfg.font;
     let hs=mirrorState.heights, texts=mirrorState.texts;
     let needAll=(mirrorState.widthKey!==wkey)||hs.length!==lines.length;
@@ -702,30 +704,39 @@
     mirrorSyncScroll();
   }
 
-  function isKeyboardLikelyVisible(){
-    try{
-      if(document.activeElement===ed) return true;
-      if(window.visualViewport && window.innerHeight && window.visualViewport.height < window.innerHeight*0.85) return true;
-    }catch(e){}
-    return false;
-  }
-
   function mirrorRenderNow(){
     if(!ed||!edMirrorEl) return;
     try{
       if(!vEdit || !vEdit.classList.contains('on')) return;
-      if((ed.clientHeight||0)<60) return;
-      const text=ed.value||'';
-      const lines=mirrorSplitLines(text);
-      const ranges=mirrorRanges();
-      if(isKeyboardLikelyVisible() && text.length<20000){
-        mirrorRenderFull(lines,ranges,text);
+
+      // 先把镜像层位移对齐，任何情况下都不许跳过
+      mirrorSyncScroll();
+
+      // 布局未稳定（键盘动画中间帧）：短重试，不要直接放弃
+      if((ed.clientHeight||0) < 60){
+        if(!mirrorState.retryCount) mirrorState.retryCount = 0;
+        if(mirrorState.retryCount < 10){
+          mirrorState.retryCount++;
+          if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ mirrorSchedule(); });
+          else setTimeout(function(){ mirrorSchedule(); }, 16);
+        }
         return;
       }
-      if(text.length>MIRROR_VIRTUAL_CHARS && mirrorCanMeasure()){
-        mirrorRenderVirtual(lines,ranges,text);
+      mirrorState.retryCount = 0;
+
+      const text = ed.value||'';
+      const lines = mirrorSplitLines(text);
+      const ranges = mirrorRanges();
+
+      if(text.length < MIRROR_VIRTUAL_CHARS || !mirrorCanMeasure()){
+        mirrorRenderFull(lines, ranges, text);
       }else{
-        mirrorRenderFull(lines,ranges,text);
+        mirrorRenderVirtual(lines, ranges, text);
+      }
+
+      // 兜底：渲染完还是空壳，强制全量再渲染一次
+      if(!edMirrorEl.childElementCount){
+        mirrorRenderFull(lines, ranges, text);
       }
     }catch(e){}
   }
@@ -740,6 +751,7 @@
   function mirrorReset(){
     mirrorState.widthKey=''; mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[]; mirrorState.totalH=0;
     mirrorSchedule();
+    mirrorSyncScroll();
   }
 
   function mirrorSetPadBottom(px){
@@ -1996,7 +2008,7 @@
     else setTimeout(sync, 0);
     setTimeout(sync, 60);
   }
-  function sheet(title,actions){
+  function sheet(title,actions,opts){
     const mask=document.createElement('div'); mask.className='mask';
     const box=document.createElement('div'); box.className='sheet';
     box.innerHTML='<div class="sh">'+esc(title)+'</div>';
@@ -2014,7 +2026,19 @@
     cancelBtn.className='sheet-cancel';
     cancelBtn.textContent='取消';
     cancelBtn.addEventListener('click',close);
-    box.appendChild(cancelBtn);
+    if(opts && typeof opts.onBack==='function'){
+      const foot=document.createElement('div');
+      foot.className='sheet-foot';
+      const backBtn=document.createElement('button');
+      backBtn.className='sheet-back';
+      backBtn.textContent=opts.backLabel||'返回上一级';
+      backBtn.addEventListener('click',function(){ close(); opts.onBack(); });
+      foot.appendChild(backBtn);
+      foot.appendChild(cancelBtn);
+      box.appendChild(foot);
+    }else{
+      box.appendChild(cancelBtn);
+    }
     mask.appendChild(box);
     mask.addEventListener('click',function(e){ if(e.target===mask) close(); });
     document.body.appendChild(mask);
@@ -3432,7 +3456,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.10（10310）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.11（10311）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4737,7 +4761,22 @@
     await memGotoOrigin({ origin:rec.origin, bookId:rec.bookId, name:rec.text });
   }
 
-  $('#btnMore').addEventListener('click',function(){
+  function showExportSplitSheet(c){
+    if(!c) return;
+    sheet('分开导出',[
+      { label:'导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
+      { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
+      { label:'传给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
+      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }}
+    ],{ backLabel:'返回上一级', onBack:showChapterMoreSheet });
+  }
+  function showExtraMoreSheet(){
+    sheet('更多操作',[
+      { label:'横屏（全屏＋转横）', fn:toggleLandscape },
+      { label:'全屏', fn:toggleFull }
+    ],{ backLabel:'返回上一级', onBack:showChapterMoreSheet });
+  }
+  function showChapterMoreSheet(){
     const c=S.chapters[S.chId];
     if(!c) return;
     sheet(c.title||'未命名',[
@@ -4751,22 +4790,11 @@
         ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
         : { label:'定稿', fn:function(){ finalize(); }},
       { label:'一键导出（.docx + .txt）', fn:function(){ exportOneClick(c.id); }},
-      { label:'分开导出 ▸', fn:function(){
-        sheet('分开导出',[
-          { label:'导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
-          { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
-          { label:'传给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
-          { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }}
-        ]);
-      }},
-      { label:'更多 ▸', fn:function(){
-        sheet('更多操作',[
-          { label:'横屏（全屏＋转横）', fn:toggleLandscape },
-          { label:'全屏', fn:toggleFull }
-        ]);
-      }}
+      { label:'分开导出 ▸', fn:function(){ showExportSplitSheet(c); }},
+      { label:'更多 ▸', fn:function(){ showExtraMoreSheet(); }}
     ]);
-  });
+  }
+  $('#btnMore').addEventListener('click', showChapterMoreSheet);
   $('#btnFinal').addEventListener('click',finalize);
   $('#btnUndo').addEventListener('click',doUndo);
   $('#btnRedo').addEventListener('click',doRedo);
@@ -4941,6 +4969,8 @@
       mirrorReset();
       mirrorRenderNow();
       ensureCaretVisible();
+      setTimeout(function(){ mirrorRenderNow(); }, 300);
+      setTimeout(function(){ mirrorRenderNow(); }, 800);
     }, 120);
   }
   window.addEventListener('resize', onViewportResize);
