@@ -107,7 +107,8 @@ public final class WriterAiService {
             "你是中文校对。下面给出按 段号-句号 编号的正文。\n" +
             "只输出 JSON：{\"issues\":[{\"p\":段号,\"s\":句号,\"kind\":\"错别字|语病|标点|重复|其他\"," +
             "\"scope\":\"word|sentence\",\"quote\":\"问题片段或完整原句\",\"reason\":\"一句话原因\",\"suggest\":\"建议改法\"}]}\n" +
-            "规则：只报真正的问题，宁少勿多；局部错词用 scope:\"word\" 且 quote 给那个词；整句病句用 scope:\"sentence\" 且 quote 给整句原文；不要解释、不要 markdown。";
+            "规则：只报真正的问题，宁少勿多；局部错词用 scope:\"word\" 且 quote 给那个词；整句病句用 scope:\"sentence\" 且 quote 给整句原文；不要解释、不要 markdown。\n" +
+            "只根据下面给出的句子本身判断，不要推测或引用未给出的上下文（例如人物名在别处的写法、前后文风格）；拿不准的不要报。";
 
     private static final Set<String> VALID_KINDS = new HashSet<>(
             Arrays.asList("错别字", "语病", "标点", "重复", "其他")

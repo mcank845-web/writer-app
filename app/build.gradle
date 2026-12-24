@@ -18,8 +18,8 @@ android {
         applicationId "io.github.mcank845.writer.dev"
         minSdk 24
         targetSdk 35
-        versionCode 20010
-        versionName "2.0.10"
+        versionCode 20011
+        versionName "2.0.11"
     }
 
     signingConfigs {

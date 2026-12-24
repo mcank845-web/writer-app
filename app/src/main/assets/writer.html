@@ -4752,7 +4752,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.10（20010）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.11（20011）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -7278,22 +7278,23 @@
   }
   function buildCheckSystem(scope){
     const s=(scope==='word'||scope==='sentence')?scope:'auto';
+    const noGuess=' 只根据下面给出的句子本身判断，不要推测或引用未给出的上下文（例如人物名在别处的写法、前后文风格）；拿不准的不要报。';
     if(s==='word'){
       return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
         +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"word","quote":"原文里出问题的那个词或短语","reason":"一句话原因","suggest":"建议改法"}]}\n'
-        +'规则：只报真正的问题，宁少勿多；scope 固定填 "word"；quote 必须是原文中准确出现的问题片段（不要拆碎有完整含义的词组）；不要解释、不要 markdown。';
+        +'规则：只报真正的问题，宁少勿多；scope 固定填 "word"；quote 必须是原文中准确出现的问题片段（不要拆碎有完整含义的词组）；不要解释、不要 markdown。'+noGuess;
     }
     if(s==='sentence'){
       return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
         +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"sentence","quote":"这句的完整原文","reason":"一句话原因","suggest":"建议改法"}]}\n'
-        +'规则：只报真正的问题，宁少勿多；scope 固定填 "sentence"；quote 给完整的这句话（原样复制，不要改写、不要省略）；不要解释、不要 markdown。';
+        +'规则：只报真正的问题，宁少勿多；scope 固定填 "sentence"；quote 给完整的这句话（原样复制，不要改写、不要省略）；不要解释、不要 markdown。'+noGuess;
     }
     return '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
       +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","scope":"word|sentence","quote":"问题片段或完整原句","reason":"一句话原因","suggest":"建议改法"}]}\n'
       +'规则：只报真正的问题，宁少勿多；由你判断该条属于局部词级还是整句问题：\n'
       +'- 若问题集中在某一个词/短语/标点，scope 填 "word"，quote 原样复制那个词或最小完整片段；\n'
       +'- 若整句话语病、啰嗦或逻辑不通，scope 填 "sentence"，quote 原样复制完整的这句话；\n'
-      +'不要截断语义，不要解释、不要 markdown。';
+      +'不要截断语义，不要解释、不要 markdown。'+noGuess;
   }
   const DEV_CHECK_SYSTEM = buildCheckSystem('auto');   // 默认（自动）稿，兼作开发者面板的兜底显示
   const DEV_CHECK_USER = '{p}-{s}\t{text}';
@@ -9297,7 +9298,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.10', versionCode:20010 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.11', versionCode:20011 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
