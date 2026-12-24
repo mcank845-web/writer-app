@@ -48,13 +48,14 @@
     background:transparent;color:var(--fg);
     font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em}
   .list{width:100%;max-width:var(--mw);margin:0 auto;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+  #v-shelf .list,#v-book .list{max-width:none;margin:0}
   .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left));flex:none}
   #chTitle{display:block;width:100%;border:none;outline:none;background:transparent;
     color:var(--fg);font-family:var(--ff);font-size:calc(var(--fs) + 2px);font-weight:600;
     text-align:center;letter-spacing:.06em;padding:10px 0 12px}
   #chTitle::placeholder{color:var(--sub);opacity:.6}
   .rule{height:1px;background:var(--bd);margin:0 0 2px}
-  .boxbar{padding:8px max(16px,env(safe-area-inset-right)) 8px max(16px,env(safe-area-inset-left));font-size:12px;color:var(--sub);
+  .boxbar{padding:8px max(14px,env(safe-area-inset-right)) 8px max(14px,env(safe-area-inset-left));font-size:12px;color:var(--sub);
     border-bottom:1px solid var(--bd);background:var(--bar);
     display:flex;flex-direction:column;gap:3px;align-items:stretch}
   .dirline{color:var(--sub);opacity:.8;overflow:hidden;text-overflow:ellipsis;
@@ -71,12 +72,19 @@
   .badge.b-done{background:rgba(92,122,74,.16);color:var(--ok)}
   .empty{padding:56px 22px;text-align:center;color:var(--sub);font-size:14px;line-height:2}
   .mask{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:15;display:flex;align-items:flex-end;justify-content:center}
-  .sheet{width:100%;max-width:520px;max-height:84vh;background:var(--bar);border-radius:16px 16px 0 0;
+  .sheet{position:relative;width:100%;max-width:520px;max-height:84vh;background:var(--bar);border-radius:16px 16px 0 0;
     padding:10px 14px calc(14px + env(safe-area-inset-bottom));
     box-shadow:0 -10px 34px rgba(0,0,0,.18);display:flex;flex-direction:column}
+  .sheet::after{content:"";position:absolute;left:0;right:0;
+    bottom:calc(56px + env(safe-area-inset-bottom));height:28px;pointer-events:none;
+    background:linear-gradient(to bottom,rgba(250,244,231,0),var(--bar));
+    opacity:0;transition:opacity .15s}
+  .sheet.scrollable::after{opacity:1}
   .sheet .sh{padding:8px 4px 12px;font-size:13px;color:var(--sub);text-align:center;
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
   .sheet .sheet-list{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0}
+  .sheet .sheet-list::-webkit-scrollbar{width:4px}
+  .sheet .sheet-list::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:2px}
   .sheet .sheet-cancel{flex:none;margin-top:4px}
   .sheet button{display:block;width:100%;text-align:center;border:none;border-radius:10px;
     padding:14px;font-size:16px;margin:4px 0}
@@ -927,6 +935,22 @@
   }
 
   // ---------------- 菜单 ----------------
+  function bindSheetScrollHint(box,listWrap){
+    function sync(){
+      if(!box.isConnected) return;
+      const canScroll=listWrap.scrollHeight - listWrap.scrollTop - listWrap.clientHeight > 4;
+      box.classList.toggle('scrollable', canScroll);
+    }
+    listWrap.addEventListener('scroll', sync);
+    const onResize=function(){
+      if(!box.isConnected){ window.removeEventListener('resize', onResize); return; }
+      sync();
+    };
+    window.addEventListener('resize', onResize);
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(sync);
+    else setTimeout(sync, 0);
+    setTimeout(sync, 60);
+  }
   function sheet(title,actions){
     const mask=document.createElement('div'); mask.className='mask';
     const box=document.createElement('div'); box.className='sheet';
@@ -949,6 +973,7 @@
     mask.appendChild(box);
     mask.addEventListener('click',function(e){ if(e.target===mask) close(); });
     document.body.appendChild(mask);
+    bindSheetScrollHint(box, listWrap);
   }
 
   function cleanBookTitle(title){
@@ -1901,6 +1926,8 @@
       '</div>'+
       '<div class="foot" style="flex:none"><button id="pExp">导出本章</button><button id="pFull">横屏</button><button id="pClose" class="pri">收起</button></div>';
     mask.appendChild(box); document.body.appendChild(mask);
+    const settingsList=box.querySelector('.sheet-list');
+    if(settingsList) bindSheetScrollHint(box, settingsList);
     box.addEventListener('click',function(e){ e.stopPropagation(); });
     mask.addEventListener('click',function(){ mask.remove(); });
 
