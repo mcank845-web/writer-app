@@ -666,6 +666,11 @@
     if(!id) return null;
     let j=i;
     while(j+1<lines.length && lines[j+1].text==='' && (j-i)<IMG_BLOCK_MAX_FILL) j++;
+    // v1.4.0 F2：图片正下方必须有一行能落光标的真行。
+    // · 空行后面还有正文 → 正文行本身就是可编辑区，盒子照吃满这串空行，图片高度与打字前完全一致（不跳）；
+    // · 这串空行一路顶到文末（后面没有字了）→ 最后一行不并进盒子，它就是图片下方那行可编辑空行。
+    // 两种情形「盒子 + 剩余行」的总高度都等于输入框的行数，所以下面的文字一行都不会移。
+    if(j>i && j===lines.length-1) j--;
     return { id:id, start:i, last:j };
   }
   function imgBlockHtml(id,h){
@@ -676,7 +681,8 @@
   }
   var _imgHCache={};
   function imgBlockH(txt,fill){
-    const key=''+(ed.offsetWidth||0)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.font+'|'+fill+'|'+txt;
+    // 坑16：图片块高度是固定 px，字号/行距/版心/宽度任一变都要重算，缓存 key 必须带全
+    const key=''+(ed.offsetWidth||0)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.mw+'|'+S.cfg.font+'|'+fill+'|'+txt;
     if(_imgHCache[key]!==undefined) return _imgHCache[key];
     const h=mirrorMeasureOne(txt)+fill*mirrorBlankH();
     if(Object.keys(_imgHCache).length>200) _imgHCache={};
@@ -2439,17 +2445,23 @@
       if(y<0) y=0;
       let i=mirrorFindIndex(m.tops,y);
       if(i>=m.lines.length) i=m.lines.length-1;
-      let id=imgIdOfLine(m.lines[i].text);
-      if(!id){
+      let id=imgIdOfLine(m.lines[i].text), mi=-1;
+      if(id) mi=i;
+      else{
         let k=i;
         for(let n=0;n<=IMG_BLOCK_MAX_FILL && k>0;n++){
           k--;
           id=imgIdOfLine(m.lines[k].text);
-          if(id) break;
+          if(id){ mi=k; break; }
           if(m.lines[k].text!=='') break;
         }
       }
-      return id||null;
+      if(!id) return null;
+      // v1.4.0 F2：图片盒子下面那一行不再算图片区（那是留给光标的真空行），
+      // 点它要正常放光标，不能弹「查看大图」，否则图片下方就打不了字。
+      const blk=imgBlockAt(m.lines, mi);
+      if(blk && i>blk.last) return null;
+      return id;
     }catch(e){ return null; }
   }
   let _imgPress={ id:null, x:0, y:0, t:0, timer:0, moved:false, fired:false, selA:0, selB:0 };
@@ -4306,7 +4318,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10410）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10411）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
