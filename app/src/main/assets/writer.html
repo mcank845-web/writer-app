@@ -226,6 +226,63 @@
   .side-item .st{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
   .side-item .sd{font-size:11.5px;color:var(--sub);white-space:nowrap}
   .side-item .sm{border:none;padding:4px 8px;color:var(--sub)}
+
+  /* ---------- 记忆（设定 / 伏笔） ---------- */
+  .mem-card{background:var(--bar);border:1px solid var(--bd);border-radius:14px;padding:16px 16px 15px;margin:0 0 12px}
+  .mem-card:active{background:rgba(0,0,0,.03)}
+  .mem-card-t{font-size:16px;font-weight:600;color:var(--fg)}
+  .mem-card-s{margin-top:7px;font-size:12.5px;color:var(--sub);line-height:1.6}
+  .catbar{display:flex;gap:8px;overflow-x:auto;padding:9px max(16px,env(safe-area-inset-right)) 9px max(16px,env(safe-area-inset-left));
+    border-bottom:1px solid var(--bd);scrollbar-width:none;flex:none}
+  .catbar::-webkit-scrollbar{display:none}
+  .catchip{flex:none;border:1px solid var(--bd);background:transparent;color:var(--fg);border-radius:999px;
+    padding:7px 13px;font-size:13px;white-space:nowrap}
+  .catchip.on{background:rgba(166,124,82,.14);border-color:var(--acc);color:var(--acc);font-weight:600}
+  .catchip .cn2{opacity:.62;margin-left:5px;font-size:11.5px}
+  .catchip.add{border-style:dashed;color:var(--sub);padding:7px 14px}
+  .catgroup{margin:15px 0 4px;font-size:11.5px;color:var(--sub);letter-spacing:.05em}
+  .item-row{display:flex;align-items:center;gap:10px;padding:12px 2px;border-bottom:1px solid var(--bd)}
+  .item-row:active{background:rgba(0,0,0,.03)}
+  .item-row .in{flex:1;min-width:0}
+  .item-row .nm{font-size:14.5px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item-row .ds{margin-top:4px;font-size:11.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item-row .ar{color:var(--sub);font-size:16px;padding-right:2px}
+  .fab{position:absolute;right:18px;bottom:24px;width:52px;height:52px;border-radius:50%;border:none;
+    background:var(--acc);color:#fff;font-size:27px;line-height:52px;text-align:center;
+    box-shadow:0 6px 18px rgba(0,0,0,.22);z-index:5;padding:0}
+  .form{padding:6px 0 40px}
+  .frow{margin:0 0 15px}
+  .frow>label{display:block;font-size:11.5px;color:var(--sub);margin:0 0 6px;letter-spacing:.03em}
+  .frow input,.frow textarea,.frow select{width:100%;border:1px solid var(--bd);border-radius:10px;background:var(--bar);
+    color:var(--fg);font-family:var(--ff);font-size:14.5px;padding:10px 12px;outline:none;-webkit-appearance:none}
+  .frow textarea{min-height:92px;resize:vertical;line-height:1.75}
+  .frow .ro{border-style:dashed;opacity:.85}
+  .frow .inline{display:flex;gap:8px}
+  .frow .inline button{flex:none;border:1px solid var(--bd);border-radius:10px;background:transparent;color:var(--acc);font-size:13px;padding:0 12px}
+  .btnrow{display:flex;gap:10px;margin:20px 0 0}
+  .btnrow button{flex:1;padding:11px 0;border-radius:10px;border:1px solid var(--bd);background:transparent;color:var(--fg);font-size:14px}
+  .btnrow button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+  .btnrow button.danger{color:var(--danger);border-color:rgba(179,38,30,.4)}
+  .btnrow button:disabled{opacity:.45}
+  .memo-hint{font-size:11.5px;color:var(--sub);margin-top:7px;line-height:1.6}
+  .thd-mask{position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:18;display:none;align-items:flex-end}
+  .thd-mask.on{display:flex}
+  .thd{width:100%;max-height:78vh;background:var(--bg);border-radius:16px 16px 0 0;display:flex;flex-direction:column;
+    padding-bottom:env(safe-area-inset-bottom)}
+  .thd-head{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;border-bottom:1px solid var(--bd);flex:none}
+  .thd-head .tt{flex:1;min-width:0;font-size:14.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .thd-body{flex:1;min-height:120px;overflow:auto;padding:4px 16px 10px;-webkit-overflow-scrolling:touch}
+  .thd-sec{margin:10px 0 2px;display:flex;align-items:center;gap:8px;color:var(--fg);font-size:13.5px;font-weight:600}
+  .thd-sec .bar2{font-size:11.5px;color:var(--sub);font-weight:400}
+  .thd-item{padding:10px 0 10px 8px;border-bottom:1px dashed var(--bd);display:flex;gap:8px;align-items:flex-start}
+  .thd-item .tx{flex:1;min-width:0;font-size:13.5px;color:var(--fg);line-height:1.6}
+  .thd-item .tx .no{color:var(--sub);margin-right:6px;font-size:12px}
+  .thd-item .tx .rs{display:block;margin-top:4px;font-size:11.5px;color:var(--ok)}
+  .thd-item .mk{flex:none;border:1px solid var(--bd);background:transparent;color:var(--sub);border-radius:8px;padding:4px 8px;font-size:11.5px}
+  .thd-foot{padding:10px 16px 14px;border-top:1px solid var(--bd);display:flex;gap:10px;flex:none}
+  .thd-foot button{flex:1;padding:10px 0;border-radius:10px;border:1px solid var(--acc);background:transparent;color:var(--acc);font-size:14px}
+  .thd-foot button:disabled{opacity:.45}
+  .thd-empty{color:var(--sub);font-size:12.5px;padding:16px 0;line-height:1.8}
 </style>
 </head>
 <body>
@@ -308,6 +365,91 @@
   </div>
 </div>
 
+
+<div id="v-mem" class="view">
+  <header>
+    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1">记忆</span>
+    <span id="memStat"></span>
+  </header>
+  <main>
+    <div class="list">
+      <div class="mem-card" id="memCatsCard">
+        <div class="mem-card-t">设定</div>
+        <div class="mem-card-s" id="memCatsSub">还没有，点进去加第一条</div>
+      </div>
+      <div class="mem-card" id="memThreadsCard">
+        <div class="mem-card-t">伏笔</div>
+        <div class="mem-card-s" id="memThreadsSub">先打开一本书</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="v-cat" class="view">
+  <header>
+    <button id="btnCatBack">‹ 记忆</button>
+    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1">设定</span>
+    <button id="btnCatSort">按书籍</button>
+  </header>
+  <div class="catbar" id="catBar"></div>
+  <main><div class="list" id="catList"></div></main>
+  <button class="fab" id="btnItemAdd" aria-label="新增条目">＋</button>
+</div>
+
+<div id="v-item" class="view">
+  <header>
+    <button id="btnItemBack">‹ 设定</button>
+    <span id="itemHeadCat" style="font-size:15px;font-weight:600;color:var(--fg);flex:1">条目</span>
+    <button id="btnItemSaveTop" class="pri">保存</button>
+  </header>
+  <main><div class="list"><div class="form" id="itemForm"></div></div></main>
+</div>
+
+<div class="mask" id="catNewMask" style="display:none">
+  <div class="sheet" style="max-height:90vh;overflow:auto">
+    <div class="sh"><span id="catNewTitle">新建大类</span>
+      <button id="btnCatNewClose" style="float:right;border:none;background:transparent;color:var(--sub);font-size:15px">✕</button>
+    </div>
+    <div style="padding:2px 16px 16px">
+      <div class="frow"><label>名字（最多 12 字）</label>
+        <input id="newCatName" maxlength="12" placeholder="功法"></div>
+      <div class="frow"><label>这一类推该放什么</label>
+        <textarea id="newCatDesc" placeholder="例如：修炼法门、招式、心法"></textarea>
+        <div class="memo-hint" id="newCatAiHint"></div>
+        <div style="margin-top:9px"><button id="btnCatAi" type="button">让 AI 帮我写</button></div>
+      </div>
+      <div class="btnrow" id="catDeleteRow" style="display:none"><button id="btnCatDelete" class="danger">删除这个大类</button></div>
+      <div class="btnrow"><button id="btnCatNewCancel">取消</button><button id="btnCatNewSave" class="pri">保存</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="thd-mask" id="thdMask">
+  <div class="thd" id="thdPanel">
+    <div class="thd-head">
+      <span class="tt" id="thdTitle">伏笔</span>
+      <button id="btnThdClose">✕</button>
+    </div>
+    <div class="thd-body" id="thdBody"></div>
+    <div class="thd-foot"><button id="btnThdAdd">+ 记一条</button></div>
+  </div>
+</div>
+
+<div class="mask" id="thdNewMask" style="display:none">
+  <div class="sheet" style="max-height:90vh;overflow:auto">
+    <div class="sh">记一条伏笔</div>
+    <div style="padding:2px 16px 16px">
+      <div class="frow"><label>内容</label>
+        <textarea id="thdNewText" placeholder="一句话，例如：林老头给的那块玉佩"></textarea></div>
+      <div class="frow"><label>埋在哪一章（默认当前章）</label>
+        <input id="thdNewCh" type="number" min="1" step="1" placeholder="12"></div>
+      <div class="frow"><label>收于哪一章（可选）</label>
+        <input id="thdNewRes" type="number" min="1" step="1" placeholder="留空表示还没收"></div>
+      <div class="btnrow"><button id="btnThdNewCancel">取消</button><button id="btnThdNewSave" class="pri">保存</button></div>
+    </div>
+  </div>
+</div>
+
 <div id="v-set" class="view">
   <header>
     <button id="btnSetBack">‹ 书架</button>
@@ -319,6 +461,7 @@
 <nav id="tabBar" class="tabbar">
   <button id="tabShelf" class="tabbtn on"><span class="ti">📚</span><span>书架</span></button>
   <button id="tabChat" class="tabbtn"><span class="ti">💬</span><span>对话</span></button>
+  <button id="tabMem" class="tabbtn"><span class="ti">🧩</span><span>记忆</span></button>
 </nav>
 
 <input type="file" id="fileImport" accept=".json" style="display:none">
@@ -335,7 +478,13 @@
   const bookListEl=$('#bookList'), chListEl=$('#chList'), chatMsgsEl=$('#chatMsgs'), setBodyEl=$('#setBody'), boxBar=$('#boxBar');
   const chatTitleEl=$('#chatTitle'), chatInputEl=$('#chatInput'), btnChatThinkEl=$('#btnChatThink'), btnChatSendEl=$('#btnChatSend');
   const chatSideMaskEl=$('#chatSideMask'), chatSideListEl=$('#chatSideList');
-  const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat');
+  const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat'), tabMemBtn=$('#tabMem');
+  const vMem=$('#v-mem'), vCat=$('#v-cat'), vItem=$('#v-item');
+  const memCatsSubEl=$('#memCatsSub'), memThreadsSubEl=$('#memThreadsSub'), memStatEl=$('#memStat');
+  const catBarEl=$('#catBar'), catListEl=$('#catList'), itemFormEl=$('#itemForm'), itemHeadCatEl=$('#itemHeadCat');
+  const catNewMaskEl=$('#catNewMask'), newCatNameEl=$('#newCatName'), newCatDescEl=$('#newCatDesc'), newCatAiHintEl=$('#newCatAiHint');
+  const thdMaskEl=$('#thdMask'), thdBodyEl=$('#thdBody'), thdTitleEl=$('#thdTitle'), btnThdAddEl=$('#btnThdAdd');
+  const thdNewMaskEl=$('#thdNewMask');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
   const edWrapEl=$('#edWrap'), edMirrorEl=$('#edMirror');
 
@@ -367,6 +516,10 @@
         const sp=locateSentenceOffset(aiState.issues[i]);
         if(sp && sp.end>sp.start) raw.push({start:sp.start,end:sp.end});
       }catch(e){}
+    }
+    const extra=(mirrorState&&Array.isArray(mirrorState.extra))?mirrorState.extra:[];
+    for(let i=0;i<extra.length;i++){
+      if(extra[i] && extra[i].end>extra[i].start) raw.push({start:extra[i].start,end:extra[i].end});
     }
     raw.sort(function(a,b){ return a.start-b.start || a.end-b.end; });
     const out=[];
@@ -557,7 +710,7 @@
   };
   let _reqSeq = 1;
   const _pendingReqs = {};
-  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiChats:{}, aiLastFail:null };
+  const _memFallback = { books:[], chapters:{}, meta:{}, memory:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiChats:{}, aiLastFail:null };
   const _aiStreamState = {};
 
   window.__aiChunk = function(reqId, delta){
@@ -664,6 +817,13 @@
       if(p.store==='books') return Promise.resolve(_memFallback.books.filter(function(b){ return !b.deletedAt; }));
       if(p.store==='chapters') return Promise.resolve([]);
       return Promise.resolve([]);
+    }
+    if(op==='memGet'){
+      return Promise.resolve({ ok:true, text:_memFallback.memory[p.name]||'' });
+    }
+    if(op==='memPut'){
+      _memFallback.memory[p.name]=String(p.text==null?'':p.text);
+      return Promise.resolve({ ok:true });
     }
     if(op==='sGet'){
       if(p.store==='meta') return Promise.resolve(_memFallback.meta[p.key]===undefined?null:{ k:p.key, v:_memFallback.meta[p.key] });
@@ -1276,14 +1436,15 @@
   // ---------------- 渲染 ----------------
   let shelfSubView = 'shelf';
   function show(view){
-    [vShelf,vBook,vEdit,vChat,vSet].forEach(function(v){ if(v) v.classList.remove('on'); });
+    [vShelf,vBook,vEdit,vChat,vSet,vMem,vCat,vItem].forEach(function(v){ if(v) v.classList.remove('on'); });
     if(view) view.classList.add('on');
     if(view===vShelf) shelfSubView='shelf';
     else if(view===vBook) shelfSubView='book';
-    const showTabs = (view===vShelf || view===vBook || view===vChat);
+    const showTabs = (view===vShelf || view===vBook || view===vChat || view===vMem);
     if(tabBarEl) tabBarEl.classList.toggle('hide', !showTabs);
     if(tabShelfBtn) tabShelfBtn.classList.toggle('on', view===vShelf || view===vBook);
     if(tabChatBtn) tabChatBtn.classList.toggle('on', view===vChat);
+    if(tabMemBtn) tabMemBtn.classList.toggle('on', view===vMem);
   }
 
   function renderShelf(){
@@ -1378,6 +1539,9 @@
 
   // ---------------- 导航 ----------------
   function currentView(){
+    if(vItem && vItem.classList.contains('on')) return 'item';
+    if(vCat && vCat.classList.contains('on')) return 'cat';
+    if(vMem && vMem.classList.contains('on')) return 'mem';
     if(vEdit && vEdit.classList.contains('on')) return 'edit';
     if(vSet && vSet.classList.contains('on')) return 'set';
     if(vChat && vChat.classList.contains('on')) return 'chat';
@@ -1435,6 +1599,9 @@
     if(masks.length){ masks[masks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     const cur = currentView();
+    if(cur==='item'){ show(vCat); return true; }
+    if(cur==='cat'){ show(vMem); renderMemHome(); return true; }
+    if(cur==='mem'){ show(vShelf); return true; }
     if(cur==='edit'){ goBookInternal(); return true; }
     if(cur==='set'){ show(vShelf); return true; }
     if(cur==='chat'){ show(shelfSubView==='book'&&S.bookId ? vBook : vShelf); return true; }
@@ -3070,7 +3237,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.5（10305）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.6（10306）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>';
 
@@ -4038,7 +4205,7 @@
   if($('#btnSetBack')) $('#btnSetBack').addEventListener('click', function(){ show(vShelf); });
   if(tabShelfBtn) tabShelfBtn.addEventListener('click', function(){
     const cur = currentView();
-    if(cur === 'chat'){
+    if(cur === 'chat' || cur === 'mem'){
       show(shelfSubView==='book' && S.bookId ? vBook : vShelf);
     } else if(cur === 'book'){
       goShelf();
@@ -4049,6 +4216,11 @@
   if(tabChatBtn) tabChatBtn.addEventListener('click', function(){
     ensureChatInitialized();
     show(vChat);
+  });
+  if(tabMemBtn) tabMemBtn.addEventListener('click', function(){
+    show(vMem);
+    renderMemHome();
+    if(!mem.loaded) memLoad().then(function(){ renderMemHome(); });
   });
   if($('#btnChatMenu')) $('#btnChatMenu').addEventListener('click', openChatSidebar);
   if($('#btnChatNew')) $('#btnChatNew').addEventListener('click', newChatSession);
@@ -4068,11 +4240,108 @@
       sendChatMessage();
     }
   });
+
+  // ---------------- 记忆板块的事件绑定 ----------------
+  (function bindMemoryUi(){
+    const catsCard=$('#memCatsCard');
+    if(catsCard) catsCard.addEventListener('click', function(){
+      openCatPage();
+    });
+    const thdCard=$('#memThreadsCard');
+    if(thdCard) thdCard.addEventListener('click', function(){ openThreadDrawer(); });
+
+    const btnCatBack=$('#btnCatBack');
+    if(btnCatBack) btnCatBack.addEventListener('click', function(){ show(vMem); renderMemHome(); });
+    const btnSort=$('#btnCatSort');
+    if(btnSort) btnSort.addEventListener('click', memOpenSort);
+    const btnAdd=$('#btnItemAdd');
+    if(btnAdd) btnAdd.addEventListener('click', function(){
+      if(!S.books.filter(function(b){ return b && !b.deletedAt; }).length){ toast('先在书架建一本书'); return; }
+      openItemDetail(null);
+    });
+    if(catBarEl) catBarEl.addEventListener('click', function(e){
+      const t=e && e.target;
+      const key=t && t.dataset ? t.dataset.cat : null;
+      if(!key) return;
+      if(key==='__add'){ openCatNew(); return; }
+      if(key===mem.cat){ openCatEdit(memCatByKey(key)); return; }
+      mem.cat=key;
+      renderCatPage();
+    });
+    if(catListEl) catListEl.addEventListener('click', function(e){
+      let node=e && e.target;
+      while(node && node.dataset && !node.dataset.item) node=node.parentNode;
+      if(node && node.dataset && node.dataset.item) openItemDetail(node.dataset.item);
+    });
+    const itemBack=$('#btnItemBack');
+    if(itemBack) itemBack.addEventListener('click', function(){ show(vCat); renderCatPage(); });
+
+    if($('#btnCatNewClose')) $('#btnCatNewClose').addEventListener('click', closeCatNew);
+    if($('#btnCatNewCancel')) $('#btnCatNewCancel').addEventListener('click', closeCatNew);
+    if($('#btnCatNewSave')) $('#btnCatNewSave').addEventListener('click', saveCatDialog);
+    if($('#btnCatAi')) $('#btnCatAi').addEventListener('click', memAiDesc);
+    if(catNewMaskEl) catNewMaskEl.addEventListener('click', function(e){ if(e.target===catNewMaskEl) closeCatNew(); });
+    const btnCatDel=$('#btnCatDelete');
+    if(btnCatDel) btnCatDel.addEventListener('click', function(){
+      const c=mem.editingCat?mem.cats.filter(function(x){ return x.key===mem.editingCat.key; })[0]:null;
+      if(c) deleteCatDialog(c);
+    });
+
+    if($('#btnThdClose')) $('#btnThdClose').addEventListener('click', closeThreadDrawer);
+    if(thdMaskEl) thdMaskEl.addEventListener('click', function(e){ if(e.target===thdMaskEl) closeThreadDrawer(); });
+    if(btnThdAddEl) btnThdAddEl.addEventListener('click', openThreadNew);
+    if(thdBodyEl) thdBodyEl.addEventListener('click', function(e){
+      const t=e && e.target;
+      if(!t || !t.dataset) return;
+      if(t.dataset.mk){ memResolveThread(t.dataset.mk); return; }
+      if(t.dataset.sec){
+        if(t.dataset.sec==='un') mem.thdOpen.un=!mem.thdOpen.un;
+        else mem.thdOpen.rs=!mem.thdOpen.rs;
+        renderThreadDrawer();
+        return;
+      }
+      let node=t;
+      while(node && node.dataset && !node.dataset.thd) node=node.parentNode;
+      if(node && node.dataset && node.dataset.thd){
+        const rec=mem.threads.filter(function(x){ return x.id===node.dataset.thd; })[0];
+        if(rec) memGotoThread(rec);
+      }
+    });
+    if($('#btnThdNewCancel')) $('#btnThdNewCancel').addEventListener('click', closeThreadNew);
+    if($('#btnThdNewSave')) $('#btnThdNewSave').addEventListener('click', saveThreadNew);
+    if(thdNewMaskEl) thdNewMaskEl.addEventListener('click', function(e){ if(e.target===thdNewMaskEl) closeThreadNew(); });
+  })();
+
+  function openCatPage(){
+    renderCatPage();
+    show(vCat);
+  }
+
+  (function bindItemSaveTop(){
+    const b=$('#btnItemSaveTop');
+    if(b) b.addEventListener('click', saveItemDetail);
+  })();
+
+  async function memGotoThread(rec){
+    if(!rec) return;
+    closeThreadDrawer();
+    if(!rec.origin || !rec.origin.chapterId){
+      showAlertDialog('没有加入位置','这条不是在正文里加的，没有加入位置。','知道了');
+      return;
+    }
+    await memGotoOrigin({ origin:rec.origin, bookId:rec.bookId, name:rec.text });
+  }
+
   $('#btnMore').addEventListener('click',function(){
     const c=S.chapters[S.chId];
     if(!c) return;
     sheet(c.title||'未命名',[
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
+      { label:'伏笔', fn:function(){ openThreadDrawer(); }},
+      { label:'记一条设定（记下光标这句）', fn:function(){
+        if(!S.bookId){ toast('先打开一本书'); return; }
+        openItemDetail(null);
+      }},
       c.status==='done'
         ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
         : { label:'定稿', fn:function(){ finalize(); }},
@@ -4266,11 +4535,731 @@
   window.addEventListener('pagehide',function(){ window.__writerFlushOnPause(); });
   window.addEventListener('beforeunload',function(){ window.__writerFlushOnPause(); });
 
+
+  // ================= 记忆（设定 + 伏笔 + 追踪跳转） =================
+  const MEM_BUILTIN=[
+    {key:'character',name:'人物',desc:'有名字、有外貌或性格描写的角色，包括动物'},
+    {key:'place',name:'地名',desc:'具体地点、建筑、区域、城市'},
+    {key:'item',name:'物品',desc:'道具、武器、信物、法宝'},
+    {key:'faction',name:'势力',desc:'组织、门派、家族、公司'},
+    {key:'rule',name:'设定',desc:'世界规则、等级体系、时间线约定'}
+  ];
+  const MEM_AI_SYS='你在帮一个小说写作 App 设计"设定大类"。用户给一个类别名，你只输出一句 20~40 字的中文说明：'
+    +'这一类推该放什么内容，供 AI 归类用。不要解释、不要以标点开头。';
+  const mem={ loaded:false, loading:false, cats:[], items:[], threads:[], cat:'character',
+    sort:'book', detailId:null, detailNew:false, editingCat:null, thdOpen:{ un:true, rs:false }, flashTimer:null };
+  const _memFiles={ categories:'', items:'', threads:'' };
+
+  function memConfirm(msg){
+    try{ if(typeof confirm==='function') return confirm(msg); }catch(e){}
+    try{ if(typeof window!=='undefined' && typeof window.confirm==='function') return memConfirm(msg); }catch(e){}
+    return true;
+  }
+
+  function memVal(id){
+    const el=$('#'+id);
+    return (el && typeof el.value==='string') ? el.value : '';
+  }
+
+  function memBookOf(id){
+    if(!id) return null;
+    const hit=S.books.filter(function(b){ return b && b.id===id && !b.deletedAt; })[0];
+    return hit||null;
+  }
+  function memCurBook(){ return memBookOf(S.bookId); }
+
+  async function memReadFile(name){
+    try{
+      const r=await bridgeCall('memGet',{ name:name });
+      if(r && r.ok===true && typeof r.text==='string') return r.text;
+    }catch(e){}
+    return _memFiles[name]||'';
+  }
+  async function memWriteFile(name,text){
+    _memFiles[name]=text;
+    try{
+      const r=await bridgeCall('memPut',{ name:name, text:text });
+      if(r && r.ok===true){ return true; }
+      if(r && r.readonly){ X.readonly=true; X.loadError=r.msg||X.loadError; renderWsBar(); }
+      markStorageBad();
+      return false;
+    }catch(e){ markStorageBad(); return false; }
+  }
+
+  function memParseCats(text){
+    let arr=[];
+    try{ const j=JSON.parse(text||'[]'); if(Array.isArray(j)) arr=j; }catch(e){}
+    const byKey={};
+    arr.forEach(function(c){ if(c && c.key) byKey[c.key]=c; });
+    const out=MEM_BUILTIN.map(function(b){
+      const c=byKey[b.key];
+      return { key:b.key, name:(c&&c.name)||b.name, desc:(c&&c.desc)||b.desc, builtin:true, createdAt:0 };
+    });
+    const custom=arr.filter(function(c){
+      return c && !c.builtin && String(c.key||'').indexOf('custom_')===0;
+    }).sort(function(a,b){ return (a.createdAt||0)-(b.createdAt||0); }).map(function(c){
+      return { key:c.key, name:c.name||'自定义', desc:c.desc||'', builtin:false, createdAt:c.createdAt||0 };
+    });
+    return out.concat(custom);
+  }
+  function memParseItems(text){
+    const out=[];
+    String(text||'').split('\n').forEach(function(line){
+      const t=line.trim();
+      if(!t) return;
+      try{ const o=JSON.parse(t); if(o && o.id) out.push(o); }catch(e){}
+    });
+    return out;
+  }
+  function memParseThreads(text){ return memParseItems(text); }
+
+  async function memLoad(){
+    if(mem.loading) return;
+    mem.loading=true;
+    try{
+      const tc=await memReadFile('categories');
+      const ti=await memReadFile('items');
+      const tt=await memReadFile('threads');
+      mem.cats=memParseCats(tc);
+      mem.items=memParseItems(ti);
+      mem.threads=memParseThreads(tt);
+      const keys=mem.cats.map(function(c){ return c.key; });
+      if(keys.indexOf(mem.cat)<0) mem.cat=mem.cats.length?mem.cats[0].key:'character';
+      if(S.cfg && (S.cfg.memSort==='book'||S.cfg.memSort==='name'||S.cfg.memSort==='time')) mem.sort=S.cfg.memSort;
+      mem.loaded=true;
+    }catch(e){}
+    mem.loading=false;
+    renderMemHome();
+    if(vCat && vCat.classList.contains('on')) renderCatPage();
+  }
+
+  async function memSaveCats(){
+    const rows=mem.cats.map(function(c){
+      return { key:c.key, name:c.name, desc:c.desc||'', builtin:!!c.builtin, createdAt:c.createdAt||0 };
+    });
+    const ok=await memWriteFile('categories', JSON.stringify(rows));
+    if(!ok) toast('大类没保存成功：存储不可写');
+    return ok;
+  }
+  async function memSaveItems(){
+    const txt=mem.items.map(function(it){ return JSON.stringify(it); }).join('\n')+(mem.items.length?'\n':'');
+    const ok=await memWriteFile('items', txt);
+    if(!ok) toast('条目没保存成功：存储不可写');
+    return ok;
+  }
+  async function memSaveThreads(){
+    const txt=mem.threads.map(function(t){ return JSON.stringify(t); }).join('\n')+(mem.threads.length?'\n':'');
+    const ok=await memWriteFile('threads', txt);
+    if(!ok) toast('伏笔没保存成功：存储不可写');
+    return ok;
+  }
+
+  function memCatByKey(key){
+    return mem.cats.filter(function(c){ return c.key===key; })[0] || { key:key, name:'未分类', desc:'' };
+  }
+  function memCountCat(key){
+    let n=0;
+    mem.items.forEach(function(it){ if(it.category===key && !it.deletedAt) n++; });
+    return n;
+  }
+  function memCmpText(x,y){
+    x=String(x||''); y=String(y||'');
+    try{
+      const d=x.localeCompare(y,'zh-Hans-CN-u-co-pinyin');
+      if(d) return d;
+    }catch(e){}
+    try{
+      const d2=x.localeCompare(y,'zh');
+      if(d2) return d2;
+    }catch(e){}
+    return x<y?-1:(x>y?1:0);
+  }
+  function memSortLabel(v){
+    return v==='name' ? '首字母' : (v==='time' ? '加入时间' : '按书籍');
+  }
+
+  function renderMemHome(){
+    const total=mem.items.filter(function(it){ return !it.deletedAt; }).length;
+    const cn2=mem.cats.length;
+    if(memStatEl) memStatEl.textContent=total?String(total):'';
+    if(memCatsSubEl){
+      memCatsSubEl.textContent = total
+        ? (total+' 条设定 · '+cn2+' 个大类')
+        : '还没有，点进去加第一条';
+    }
+    if(memThreadsSubEl){
+      const b=memCurBook();
+      if(!b){ memThreadsSubEl.textContent='先打开一本书'; }
+      else{
+        const un=mem.threads.filter(function(t){ return t.bookId===b.id && !t.resolved; }).length;
+        memThreadsSubEl.textContent='《'+b.title+'》未回收 '+un;
+      }
+    }
+  }
+
+  function memRowHtml(it){
+    const d=String(it.desc||'').replace(/\s+/g,' ').trim();
+    const ds=d?d.slice(0,20):'（暂无描述）';
+    return '<div class="item-row" data-item="'+esc(it.id)+'">'+
+      '<div class="in"><div class="nm">'+esc(it.name)+'</div><div class="ds">'+esc(ds)+'</div></div>'+
+      '<div class="ar">›</div></div>';
+  }
+
+  function renderCatPage(){
+    if(!mem.cats.length) mem.cats=memParseCats('[]');
+    const keys=mem.cats.map(function(c){ return c.key; });
+    if(keys.indexOf(mem.cat)<0) mem.cat=keys[0];
+    if(catBarEl){
+      let html=mem.cats.map(function(c){
+        return '<button class="catchip'+(c.key===mem.cat?' on':'')+'" data-cat="'+esc(c.key)+'">'+
+          esc(c.name)+'<span class="cn2">'+memCountCat(c.key)+'</span></button>';
+      }).join('');
+      html+='<button class="catchip add" data-cat="__add">＋</button>';
+      catBarEl.innerHTML=html;
+    }
+    const sortBtn=$('#btnCatSort');
+    if(sortBtn) sortBtn.textContent=memSortLabel(mem.sort);
+    if(!catListEl) return;
+
+    const items=mem.items.filter(function(it){ return it.category===mem.cat && !it.deletedAt; });
+    if(!items.length){
+      catListEl.innerHTML='<div class="empty">「'+esc(memCatByKey(mem.cat).name)+'」还没有条目。<br>点右下角 ＋ 加第一条。</div>';
+      return;
+    }
+    if(mem.sort==='name'){
+      items.sort(function(a,b){ return memCmpText(a.name,b.name) || ((a.createdAt||0)-(b.createdAt||0)); });
+      catListEl.innerHTML=items.map(memRowHtml).join('');
+      return;
+    }
+    if(mem.sort==='time'){
+      const byTime=items.slice().sort(function(a,b){ return (b.createdAt||0)-(a.createdAt||0); });
+      catListEl.innerHTML=byTime.map(memRowHtml).join('');
+      return;
+    }
+    const groups={};
+    items.forEach(function(it){
+      const k=it.bookId||'';
+      if(!groups[k]) groups[k]={ title:it.bookTitle||(memBookOf(k)||{}).title||'未命名', arr:[] };
+      groups[k].arr.push(it);
+    });
+    const order=Object.keys(groups).sort(function(a,b){ return memCmpText(groups[a].title, groups[b].title); });
+    catListEl.innerHTML=order.map(function(k){
+      const g=groups[k];
+      const rows=g.arr.slice().sort(function(a,b){ return memCmpText(a.name,b.name); }).map(memRowHtml).join('');
+      return '<div class="catgroup">《'+esc(g.title)+'》</div>'+rows;
+    }).join('');
+  }
+
+  // ---------- 条目详情 ----------
+  function openItemDetail(id){
+    mem.detailId=id||null;
+    mem.detailNew=!id;
+    if(!mem.detailNew && !mem.items.filter(function(it){ return it.id===id; }).length) return;
+    renderItemDetail();
+    show(vItem);
+  }
+
+  function renderItemDetail(){
+    if(!itemFormEl) return;
+    const it=mem.detailNew?null:mem.items.filter(function(x){ return x.id===mem.detailId; })[0];
+    if(!mem.detailNew && !it) return;
+    const catKey=it?it.category:mem.cat;
+    const catOpts=mem.cats.map(function(c){
+      return '<option value="'+esc(c.key)+'"'+(c.key===catKey?' selected':'')+'>'+esc(c.name)+'</option>';
+    }).join('');
+    const firstBook=S.books.filter(function(b){ return b && !b.deletedAt; })[0]||null;
+    const bookSet=it?memBookOf(it.bookId):(memCurBook()||firstBook);
+    const bookTitle=it?(it.bookTitle||(bookSet||{}).title||'未命名'):((bookSet||{}).title||'');
+    let bookHtml='';
+    if(mem.detailNew){
+      const books=S.books.filter(function(b){ return b && !b.deletedAt; });
+      const opts=books.map(function(b){
+        return '<option value="'+esc(b.id)+'"'+(b.id===(bookSet||{}).id?' selected':'')+'>'+esc(b.title||'未命名')+'</option>';
+      }).join('');
+      bookHtml='<select id="itemBook">'+opts+'</select>';
+    }else{
+      bookHtml='<div class="ro" style="padding:10px 12px;border:1px dashed var(--bd);border-radius:10px;font-size:14.5px">《'+esc(bookTitle)+'》</div>';
+    }
+    const originOk=!!(it && it.origin && it.origin.chapterId);
+    itemHeadCatEl.textContent = it ? memCatByKey(it.category).name : '新条目';
+    itemFormEl.innerHTML=
+      '<div class="frow"><label>书名</label>'+bookHtml+'</div>'+
+      '<div class="frow"><label>大类</label><select id="itemCat">'+catOpts+'</select></div>'+
+      '<div class="frow"><label>名字</label><input id="itemName" maxlength="40" placeholder="林逸" value="'+esc(it?it.name:'')+'"></div>'+
+      '<div class="frow"><label>描述</label><textarea id="itemDesc" placeholder="短发，左眉有疤">'+esc(it?it.desc:'')+'</textarea></div>'+
+      '<div class="frow"><label>首次（章号，可空）</label><input id="itemFirst" type="number" min="1" step="1" placeholder="3" value="'+(it&&it.firstCh?it.firstCh:'')+'"></div>'+
+      '<div class="btnrow">'+
+        '<button id="itemGotoFirst">看最初出现</button>'+
+        '<button id="itemGotoOrigin"'+(originOk?'':' disabled')+'>看加入位置</button>'+
+      '</div>'+
+      '<div class="btnrow">'+
+        '<button id="itemSave" class="pri">保存</button>'+
+        (mem.detailNew?'':'<button id="itemDel" class="danger">删除</button>')+
+      '</div>'+
+      (mem.detailNew?'<div class="memo-hint">在章节里点 ＋ 新增时，会自动记下光标所在那句作为「加入位置」；在记忆页新增则没有加入位置。</div>':'');
+
+    if($('#itemName')) $('#itemName').value = it?it.name:'';
+    if($('#itemDesc')) $('#itemDesc').value = it?it.desc:'';
+    if($('#itemFirst')) $('#itemFirst').value = (it && it.firstCh) ? String(it.firstCh) : '';
+    if($('#itemCat')) $('#itemCat').value = catKey;
+    if($('#itemBook') && bookSet) $('#itemBook').value = bookSet.id;
+
+    if($('#itemSave')) $('#itemSave').addEventListener('click', saveItemDetail);
+    if($('#itemDel')) $('#itemDel').addEventListener('click', deleteItemDetail);
+    if($('#itemGotoFirst')) $('#itemGotoFirst').addEventListener('click', function(){ memGotoFirst(itemDraft()); });
+    if($('#itemGotoOrigin')) $('#itemGotoOrigin').addEventListener('click', function(){
+      if(!originOk){
+        showAlertDialog('没有加入位置','这条不是在正文里加的，没有加入位置。','知道了');
+        return;
+      }
+      memGotoOrigin({ origin:it.origin, bookId:it.bookId, name:it.name });
+    });
+  }
+
+  function itemDraft(){
+    const it=mem.detailNew?null:mem.items.filter(function(x){ return x.id===mem.detailId; })[0];
+    return {
+      id: it?it.id:'',
+      bookId: it?it.bookId:(memVal('itemBook')||S.bookId||''),
+      name: memVal('itemName').trim() || (it?it.name:''),
+      origin: it?it.origin:null
+    };
+  }
+
+  function memCurrentOrigin(bookId){
+    try{
+      if(!S.chId || !ed || typeof ed.value!=='string') return null;
+      const c=S.chapters[S.chId];
+      if(!c || c.bookId!==bookId) return null;
+      const pos=(typeof ed.selectionStart==='number')?ed.selectionStart:0;
+      const sents=splitChapterSentences(ed.value);
+      let hit=null;
+      for(let i=0;i<sents.length;i++){
+        if(pos>=sents[i].start && pos<=sents[i].end){ hit=sents[i]; break; }
+      }
+      if(!hit && sents.length) hit=sents[sents.length-1];
+      if(!hit) return null;
+      return {
+        bookId:bookId, chapterId:S.chId,
+        para:hit.p, sentence:hit.s,
+        start:hit.start, end:hit.end,
+        text:String(ed.value.slice(hit.start,hit.end)).slice(0,120),
+        at:Math.floor(Date.now()/1000)
+      };
+    }catch(e){ return null; }
+  }
+
+  async function saveItemDetail(){
+    const name=memVal('itemName').trim();
+    if(!name){ toast('名字必填'); return; }
+    const cat=memVal('itemCat')||mem.cat;
+    const desc=memVal('itemDesc').trim();
+    const firstRaw=memVal('itemFirst').trim();
+    const firstCh=firstRaw?(parseInt(firstRaw.replace(/[^0-9]/g,''),10)||null):null;
+    if(mem.detailNew){
+      const bookId=memVal('itemBook')||S.bookId||((S.books.filter(function(b){ return b && !b.deletedAt; })[0]||{}).id||'');
+      if(!bookId){ toast('先选一本书'); return; }
+      const book=memBookOf(bookId);
+      const now=Date.now();
+      mem.items.push({
+        id:'mi_'+now.toString(36)+Math.random().toString(36).slice(2,6),
+        bookId:bookId, bookTitle:book?book.title:'',
+        category:cat, name:name, desc:desc, firstCh:firstCh,
+        origin:memCurrentOrigin(bookId),
+        createdAt:now, updatedAt:now
+      });
+    }else{
+      const it=mem.items.filter(function(x){ return x.id===mem.detailId; })[0];
+      if(!it) return;
+      it.category=cat; it.name=name; it.desc=desc; it.firstCh=firstCh; it.updatedAt=Date.now();
+    }
+    const ok=await memSaveItems();
+    if(!ok) return;
+    mem.cat=cat;
+    renderCatPage(); renderMemHome();
+    show(vCat);
+    toast('已保存');
+  }
+
+  async function deleteItemDetail(){
+    const it=mem.items.filter(function(x){ return x.id===mem.detailId; })[0];
+    if(!it) return;
+    if(!memConfirm('删除「'+it.name+'」？删了就找不回来。')) return;
+    mem.items=mem.items.filter(function(x){ return x.id!==it.id; });
+    const ok=await memSaveItems();
+    if(!ok) return;
+    renderCatPage(); renderMemHome();
+    show(vCat);
+    toast('已删除');
+  }
+
+  // ---------- 追踪跳转 ----------
+  function memFlash(start,end){
+    try{
+      mirrorState.extra=[{ start:start, end:end }];
+      mirrorSchedule();
+      if(mem.flashTimer) clearTimeout(mem.flashTimer);
+      mem.flashTimer=setTimeout(function(){
+        mirrorState.extra=[];
+        mirrorSchedule();
+        mem.flashTimer=null;
+      },2000);
+    }catch(e){}
+  }
+
+  function memSelectSpan(start,end){
+    try{
+      ed.focus();
+      ed.setSelectionRange(start,end);
+      ensureCaretVisible(0);
+      memFlash(start,end);
+    }catch(e){}
+  }
+
+  function memResolveSpan(txt,origin){
+    if(!origin) return null;
+    const want=String(origin.text||'');
+    let st=Number(origin.start), en=Number(origin.end);
+    if(!isFinite(st)) st=0;
+    if(!isFinite(en)) en=st;
+    st=Math.max(0,Math.min(st,txt.length));
+    en=Math.max(st,Math.min(en,txt.length));
+    if(want){
+      const seg=txt.slice(st,en);
+      const probe=want.slice(0,Math.min(10,want.length));
+      if(probe && seg.indexOf(probe)>=0) return { start:st, end:en };
+      const i=txt.indexOf(want);
+      if(i>=0) return { start:i, end:i+want.length };
+      return null;
+    }
+    return (en>st)?{ start:st, end:en }:null;
+  }
+
+  function memOriginFailed(rec){
+    sheet('原文已改动，定位失败',[
+      { label:'按最初出现找', fn:function(){ memGotoFirst(rec); } }
+    ]);
+  }
+
+  async function memGotoOrigin(rec){
+    const o=rec&&rec.origin;
+    if(!o || !o.chapterId){
+      showAlertDialog('没有加入位置','这条不是在正文里加的，没有加入位置。','知道了');
+      return false;
+    }
+    const c=S.chapters[o.chapterId];
+    if(!c || c.deletedAt){
+      memOriginFailed(rec);
+      return false;
+    }
+    try{
+      await openChapter(o.chapterId);
+    }catch(e){
+      memOriginFailed(rec);
+      return false;
+    }
+    const span=memResolveSpan(ed.value||'', o);
+    if(!span){
+      memOriginFailed(rec);
+      return false;
+    }
+    memSelectSpan(span.start, span.end);
+    return true;
+  }
+
+  async function memChapterText(c){
+    if(!c) return null;
+    if(typeof c.content==='string') return c.content;
+    try{
+      const lr=await bridgeCall('loadChapter',{ chapterId:c.id });
+      if(lr && lr.ok && lr.chapter){
+        Object.assign(c, lr.chapter);
+        X.loadedBodyIds.add(c.id);
+        return typeof c.content==='string'?c.content:'';
+      }
+    }catch(e){}
+    return null;
+  }
+
+  function memEscRe(str){
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  }
+
+  async function memGotoFirst(rec){
+    const bookId=rec&&rec.bookId;
+    const name=String((rec&&rec.name)||'').trim();
+    if(!bookId || !name){
+      showAlertDialog('没找到','这本书里还没出现过这个名字。','知道了');
+      return false;
+    }
+    const chs=chaptersOf(bookId);
+    if(!chs.length){
+      showAlertDialog('没找到','这本书里还没出现过这个名字。','知道了');
+      return false;
+    }
+    const re=new RegExp(memEscRe(name));
+    for(let i=0;i<chs.length;i++){
+      const txt=await memChapterText(chs[i]);
+      if(typeof txt!=='string') continue;
+      const m=re.exec(txt);
+      if(!m) continue;
+      try{ await openChapter(chs[i].id); }catch(e){ return false; }
+      const span=memResolveSpan(ed.value||'', { start:m.index, end:m.index+name.length, text:name });
+      if(span) memSelectSpan(span.start, span.end);
+      return true;
+    }
+    showAlertDialog('没找到','这本书里还没出现过这个名字。','知道了');
+    return false;
+  }
+
+  // ---------- 大类：新建 / 改名 / 删除 ----------
+  function openCatNew(){
+    mem.editingCat=null;
+    const t=$('#catNewTitle'); if(t) t.textContent='新建大类';
+    if(newCatNameEl) newCatNameEl.value='';
+    if(newCatDescEl) newCatDescEl.value='';
+    if(newCatAiHintEl) newCatAiHintEl.textContent='';
+    const dr0=$('#catDeleteRow'); if(dr0) dr0.style.display='none';
+    if(catNewMaskEl) catNewMaskEl.style.display='flex';
+    if(newCatNameEl) newCatNameEl.focus();
+  }
+  function openCatEdit(cat){
+    mem.editingCat=cat;
+    const t=$('#catNewTitle'); if(t) t.textContent=cat.builtin?'改名（内置大类不可删）':'编辑大类';
+    if(newCatNameEl) newCatNameEl.value=cat.name;
+    if(newCatDescEl) newCatDescEl.value=cat.desc||'';
+    if(newCatAiHintEl) newCatAiHintEl.textContent='';
+    const dr=$('#catDeleteRow'); if(dr) dr.style.display=cat.builtin?'none':'flex';
+    if(catNewMaskEl) catNewMaskEl.style.display='flex';
+  }
+  function closeCatNew(){
+    mem.editingCat=null;
+    if(catNewMaskEl) catNewMaskEl.style.display='none';
+  }
+
+  async function saveCatDialog(){
+    const name=(newCatNameEl&&newCatNameEl.value||'').trim().slice(0,12);
+    if(!name){ toast('名字必填'); return; }
+    const dup=mem.cats.filter(function(c){ return c.name===name && (!mem.editingCat || c.key!==mem.editingCat.key); });
+    if(dup.length){ toast('已有同名大类'); return; }
+    const desc=((newCatDescEl&&newCatDescEl.value)||'').trim()||'这一类放同类条目';
+
+    if(mem.editingCat){
+      const c=mem.cats.filter(function(x){ return x.key===mem.editingCat.key; })[0];
+      if(!c) return;
+      c.name=name; c.desc=desc;
+      const ok=await memSaveCats();
+      if(!ok) return;
+      mem.cat=c.key;
+    }else{
+      let seq=Number(S.cfg && S.cfg.memCatSeq)||0;
+      const used={};
+      mem.cats.forEach(function(c){
+        const m=/^custom_(\d+)$/.exec(String(c.key||''));
+        if(m) used[Number(m[1])]=1;
+      });
+      do{ seq++; }while(used[seq]);
+      const key='custom_'+seq;
+      const cat={ key:key, name:name, desc:desc, builtin:false, createdAt:Date.now() };
+      mem.cats.push(cat);
+      const ok=await memSaveCats();
+      if(!ok){
+        mem.cats=mem.cats.filter(function(c){ return c.key!==key; });
+        return;
+      }
+      S.cfg.memCatSeq=seq;
+      saveCfg();
+      mem.cat=key;
+    }
+    closeCatNew();
+    renderCatPage(); renderMemHome(); show(vCat);
+    toast('已保存「'+name+'」');
+  }
+
+  async function deleteCatDialog(cat){
+    if(cat.builtin){ toast('内置大类不能删，只能改名'); return; }
+    if(memCountCat(cat.key)>0){ toast('先把这类条目删掉或改到别类'); return; }
+    if(!memConfirm('删除大类「'+cat.name+'」？')) return;
+    mem.cats=mem.cats.filter(function(c){ return c.key!==cat.key; });
+    const ok=await memSaveCats();
+    if(!ok) return;
+    if(mem.cat===cat.key) mem.cat=mem.cats[0].key;
+    closeCatNew();
+    renderCatPage(); renderMemHome();
+    toast('已删除大类');
+  }
+
+  async function memAiDesc(){
+    const name=(newCatNameEl&&newCatNameEl.value||'').trim();
+    if(!name){ toast('先填名字'); return; }
+    if(((newCatDescEl&&newCatDescEl.value)||'').trim() && !memConfirm('描述框里已有内容，替换？')) return;
+    if(newCatAiHintEl) newCatAiHintEl.textContent='正在生成…';
+    try{
+      const res=await bridgeCall('aiChat',{
+        reqId:'memdesc_'+Date.now(),
+        deepThink:false,
+        messages:[{ role:'user', text:MEM_AI_SYS+'\n类别名：'+name }]
+      });
+      if(res && res.ok && res.reply){
+        const txt=String(res.reply).trim().replace(/^[，。；：、\s]+/,'');
+        if(newCatDescEl) newCatDescEl.value=txt;
+        if(newCatAiHintEl) newCatAiHintEl.textContent='已填入，可自行修改后再保存';
+      }else{
+        const k=(res&&res.errKind)||'err';
+        if(newCatAiHintEl) newCatAiHintEl.textContent='生成失败['+k+']：'+((res&&res.error)||'未知错误');
+        toast('AI 生成失败['+k+']');
+      }
+    }catch(e){
+      if(newCatAiHintEl) newCatAiHintEl.textContent='生成失败：'+((e&&e.message)||'网络异常');
+      toast('AI 生成失败');
+    }
+  }
+
+  // ---------- 排序 ----------
+  function memSetSort(v){
+    mem.sort=v;
+    if(S.cfg){ S.cfg.memSort=v; saveCfg(); }
+    renderCatPage();
+  }
+  function memOpenSort(){
+    sheet('排序：当前「'+memSortLabel(mem.sort)+'」',[
+      { label:'按书籍（默认，按书分组）', fn:function(){ memSetSort('book'); } },
+      { label:'首字母（全部条目按拼音）', fn:function(){ memSetSort('name'); } },
+      { label:'加入时间（新的在前）', fn:function(){ memSetSort('time'); } }
+    ]);
+  }
+
+  // ---------- 伏笔抽屉 ----------
+  function memThreadsOf(bookId){
+    return mem.threads.filter(function(t){ return t.bookId===bookId && !t.deletedAt; })
+      .sort(function(a,b){ return (a.chapterNo||0)-(b.chapterNo||0) || (a.createdAt||0)-(b.createdAt||0); });
+  }
+
+  function openThreadDrawer(){
+    if(!thdMaskEl) return;
+    thdMaskEl.classList.add('on');
+    renderThreadDrawer();
+  }
+  function closeThreadDrawer(){
+    if(thdMaskEl) thdMaskEl.classList.remove('on');
+  }
+
+  function renderThreadDrawer(){
+    const b=memCurBook();
+    if(thdTitleEl) thdTitleEl.textContent = b ? ('伏笔 ·《'+b.title+'》') : '伏笔';
+    if(!thdBodyEl) return;
+    if(!b){
+      thdBodyEl.innerHTML='<div class="thd-empty">先打开一本书。<br>伏笔只属于当前这一本。</div>';
+      if(btnThdAddEl) btnThdAddEl.disabled=true;
+      return;
+    }
+    if(btnThdAddEl) btnThdAddEl.disabled=false;
+    const all=memThreadsOf(b.id);
+    const un=all.filter(function(t){ return !t.resolved; });
+    const rs=all.filter(function(t){ return !!t.resolved; });
+    function row(t){
+      const no=t.chapterNo?('第'+t.chapterNo+'章'):'（未记章号）';
+      const rsLine=t.resolved ? ('<span class="rs">已收于第'+(t.resolvedChapterNo||'?')+'章</span>') : '';
+      return '<div class="thd-item" data-thd="'+esc(t.id)+'">'+
+        '<div class="tx"><span class="no">'+esc(no)+'</span>'+esc(t.text)+rsLine+'</div>'+
+        (t.resolved?'':'<button class="mk" data-mk="'+esc(t.id)+'">标记已收</button>')+
+        '</div>';
+    }
+    const openUn=mem.thdOpen.un, openRs=mem.thdOpen.rs;
+    let html='';
+    html+='<div class="thd-sec" data-sec="un">'+(openUn?'▾':'▸')+' 未回收 <span class="bar2">('+un.length+')</span></div>';
+    if(openUn) html+= un.length ? un.map(row).join('') : '<div class="thd-empty">还没有未回收的伏笔。点下面「+ 记一条」。</div>';
+    html+='<div class="thd-sec" data-sec="rs">'+(openRs?'▾':'▸')+' 已回收 <span class="bar2">('+rs.length+')</span></div>';
+    if(openRs) html+= rs.length ? rs.map(row).join('') : '<div class="thd-empty">还没有已回收的伏笔。</div>';
+    thdBodyEl.innerHTML=html;
+  }
+
+  function openThreadNew(){
+    const b=memCurBook();
+    if(!b){ toast('先打开一本书'); return; }
+    const t=$('#thdNewText'); if(t) t.value='';
+    const ch=$('#thdNewCh');
+    const cur=S.chapters[S.chId];
+    if(ch) ch.value=(cur && cur.bookId===b.id && cur.seq)?String(cur.seq):'';
+    const rs=$('#thdNewRes'); if(rs) rs.value='';
+    if(thdNewMaskEl) thdNewMaskEl.style.display='flex';
+    if(ch && !ch.value) ch.focus(); else if(t) t.focus();
+  }
+  function closeThreadNew(){
+    if(thdNewMaskEl) thdNewMaskEl.style.display='none';
+  }
+
+  function memSeqToChapter(bookId,seq){
+    const n=Number(seq);
+    if(!n) return null;
+    return chaptersOf(bookId).filter(function(c){ return Number(c.seq)===n; })[0] || null;
+  }
+
+  async function saveThreadNew(){
+    const b=memCurBook();
+    if(!b) return;
+    const text=((($('#thdNewText')||{}).value)||'').trim();
+    if(!text){ toast('内容必填'); return; }
+    const chRaw=((($('#thdNewCh')||{}).value)||'').trim();
+    const rsRaw=((($('#thdNewRes')||{}).value)||'').trim();
+    const cur=S.chapters[S.chId];
+    const chNo=chRaw?(parseInt(chRaw.replace(/[^0-9]/g,''),10)||null)
+      :((cur && cur.bookId===b.id && cur.seq)?Number(cur.seq):null);
+    const ch=chNo?memSeqToChapter(b.id,chNo):null;
+    const rsNo=rsRaw?(parseInt(rsRaw.replace(/[^0-9]/g,''),10)||null):null;
+    const now=Date.now();
+    mem.threads.push({
+      id:'mt_'+now.toString(36)+Math.random().toString(36).slice(2,6),
+      bookId:b.id, chapterId:ch?ch.id:'', chapterNo:chNo,
+      text:text, resolved:!!rsNo, resolvedChapterNo:rsNo||null,
+      origin: ch?memCurrentOriginFor(b.id, ch.id) : null,
+      createdAt:now, updatedAt:now
+    });
+    const ok=await memSaveThreads();
+    if(!ok){ mem.threads.pop(); return; }
+    closeThreadNew();
+    renderThreadDrawer(); renderMemHome();
+    toast('已记一条');
+  }
+
+  function memCurrentOriginFor(bookId,chapterId){
+    try{
+      if(!ed || typeof ed.value!=='string') return null;
+      const c=S.chapters[chapterId];
+      if(!c || c.bookId!==bookId) return null;
+      const pos=(typeof ed.selectionStart==='number')?ed.selectionStart:0;
+      const sents=splitChapterSentences(ed.value);
+      if(!sents.length) return null;
+      let hit=null;
+      for(let i=0;i<sents.length;i++){
+        if(pos>=sents[i].start && pos<=sents[i].end){ hit=sents[i]; break; }
+      }
+      if(!hit) hit=sents[sents.length-1];
+      return { bookId:bookId, chapterId:chapterId, para:hit.p, sentence:hit.s,
+        start:hit.start, end:hit.end, text:String(ed.value.slice(hit.start,hit.end)).slice(0,120),
+        at:Math.floor(Date.now()/1000) };
+    }catch(e){ return null; }
+  }
+
+  async function memResolveThread(id){
+    const t=mem.threads.filter(function(x){ return x.id===id; })[0];
+    if(!t) return;
+    const cur=S.chapters[S.chId];
+    t.resolved=true;
+    t.resolvedChapterNo=(cur && cur.bookId===t.bookId && cur.seq)?Number(cur.seq):(t.chapterNo||null);
+    t.updatedAt=Date.now();
+    const ok=await memSaveThreads();
+    if(!ok){ t.resolved=false; return; }
+    renderThreadDrawer(); renderMemHome();
+    toast('已标记回收');
+  }
+
   // ---------------- 启动（先用默认配置秒渲染，再异步加载原生存储） ----------------
   S.cfg=Object.assign({},DEF_CFG);
   applyCfg();
   renderShelf(); show(vShelf);
   try{ updateHistBtns(); }catch(e){}
+  try{ memLoad(); }catch(e){}
 
   (async function boot(){
     let snap=null;

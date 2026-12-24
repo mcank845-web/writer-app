@@ -925,6 +925,14 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, aiService.chatDeleteSession(p.optString("sessionId", "")));
                             break;
                         }
+                        case "memGet": {
+                            sendJsResult(reqId, true, readMemoryFile(p.optString("name", "")));
+                            break;
+                        }
+                        case "memPut": {
+                            sendJsResult(reqId, true, writeMemoryFile(p.optString("name", ""), p.optString("text", "")));
+                            break;
+                        }
                         case "readLogs": {
                             sendJsResult(reqId, true, readAppLogs());
                             break;
@@ -976,6 +984,78 @@ public final class MainActivity extends Activity {
             try {
                 out.put("ok", false);
                 out.put("error", e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 记忆板块的存储：只有三份文件，只允许整文件读、整文件写。
+     * 名字走白名单，路径固定 files/memory/，不接受前端拼路径。
+     */
+    private File memoryFile(String name) {
+        String file;
+        if ("categories".equals(name)) {
+            file = "categories.json";
+        } else if ("items".equals(name)) {
+            file = "items.jsonl";
+        } else if ("threads".equals(name)) {
+            file = "threads.jsonl";
+        } else {
+            return null;
+        }
+        return new File(new File(getFilesDir(), "memory"), file);
+    }
+
+    private JSONObject readMemoryFile(String name) {
+        JSONObject out = new JSONObject();
+        try {
+            File f = memoryFile(name);
+            if (f == null) {
+                out.put("ok", false);
+                out.put("msg", "unknown-file");
+                return out;
+            }
+            out.put("ok", true);
+            if (!f.exists() || !f.isFile()) {
+                out.put("text", "");
+                return out;
+            }
+            String text = new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8);
+            out.put("text", AtomicFileOps.stripUtf8Bom(text));
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private JSONObject writeMemoryFile(String name, String text) {
+        JSONObject out = new JSONObject();
+        try {
+            File f = memoryFile(name);
+            if (f == null) {
+                out.put("ok", false);
+                out.put("msg", "unknown-file");
+                return out;
+            }
+            String body = text == null ? "" : text;
+            if (body.length() > 8 * 1024 * 1024) {
+                out.put("ok", false);
+                out.put("msg", "too-large");
+                return out;
+            }
+            AtomicFileOps.ensureDir(f.getParentFile());
+            AtomicFileOps.atomicWriteUtf8(f, body);
+            out.put("ok", true);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
             } catch (Exception ignored) {
             }
         }
