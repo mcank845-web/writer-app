@@ -492,7 +492,7 @@
   // 硬约束：红字只存在于 #edMirror 的 <span class="hl"> 里，#ed.value 永远是纯正文，
   // 所以红字进不了字数统计、导出、备份、撤销栈。
   const MIRROR_VIRTUAL_CHARS=20000;   // 超过这个字数改走窗口渲染
-  const MIRROR_WINDOW_PAD=20;         // 可视区前后各多渲染 20 段
+  // 可视区前后各多渲染的段数：原 MIRROR_WINDOW_PAD=20，v1.3.7 起读开发者配置 windowSegments（默认 20）
   const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null};
 
   function mirrorSplitLines(text){
@@ -650,8 +650,9 @@
     const st=ed.scrollTop||0, vh=ed.clientHeight||0;
     const i0=mirrorFindIndex(tops,st);
     const i1=mirrorFindIndex(tops,st+Math.max(vh,1));
-    const a=Math.max(0,i0-MIRROR_WINDOW_PAD);
-    const b=Math.min(lines.length-1,i1+MIRROR_WINDOW_PAD);
+    const padSeg=devGet('windowSegments');
+    const a=Math.max(0,i0-padSeg);
+    const b=Math.min(lines.length-1,i1+padSeg);
     let html='';
     if(a>0) html+='<div class="ed-sp" style="height:'+tops[a].toFixed(3)+'px"></div>';
     for(let i=a;i<=b;i++){
@@ -2677,7 +2678,7 @@
     if(!hasNativeBridge() && !window.__WRITER_BRIDGE__) return;
     try{
       const ymd=todayYmdUtc8(Date.now());
-      const r=await bridgeCall('ensureDailyBackup', { ymd:ymd, force:!!force });
+      const r=await bridgeCall('ensureDailyBackup', { ymd:ymd, force:!!force, keep:devGet('backupKeep') });
       if(r && r.ok && r.wrote){
         S.lastBackup=Date.now();
         await sPut('meta',{k:'lastBackup',v:S.lastBackup});
@@ -2698,7 +2699,7 @@
       card.innerHTML=
         '<h3>正在分批导入</h3>'+
         '<p id="impProgText">准备导入 0 / '+totalN+' 章…</p>'+
-        '<p class="hint" id="impProgSub">每批 500 章，逐批落盘</p>'+
+        '<p class="hint" id="impProgSub">每批 '+devGet('importBatch')+' 章，逐批落盘</p>'+
         '<div class="btns" id="impProgBtns" style="display:none">'+
           '<button class="pri" id="impResumeBtn">继续导入</button>'+
           '<button id="impAbortBtn">中止导入</button>'+
@@ -2710,7 +2711,7 @@
       update:function(done, batchIdx){
         const pt=$('#impProgText'), ps=$('#impProgSub'), pb=$('#impProgBtns');
         if(pt) pt.textContent='已导入 '+done+' / '+totalN+' 章（第 '+batchIdx+' / '+totalBatches+' 批）';
-        if(ps) ps.textContent='每批 500 章，逐批写入并校验中，请勿关闭';
+        if(ps) ps.textContent='每批 '+devGet('importBatch')+' 章，逐批写入并校验中，请勿关闭';
         if(pb) pb.style.display='none';
       },
       pauseError:function(done, failedBatch, errMsg){
@@ -2863,7 +2864,7 @@
           addedChapters.forEach(function(c){ S.chapters[c.id]=c; X.loadedBodyIds.add(c.id); });
         }
       } else {
-        const BATCH_SIZE = 500;
+        const BATCH_SIZE = devGet('importBatch');
         const totalBatches = Math.max(1, Math.ceil(totalN / BATCH_SIZE));
         const prog = showImportProgressModal(totalN, totalBatches);
         let doneCount = 0;
@@ -3237,9 +3238,13 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.6（10306）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.7（10307）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
-      '</div></div>';
+      '</div></div>'+
+      '<div id="devSecWrap" style="display:none"></div>';
+
+    renderDevSection();
+    bindDevTap();
 
     // 绑定 AI 组
     const aiUrlIn = setBodyEl.querySelector('#setAiUrl');
@@ -3818,7 +3823,8 @@
       const res = await bridgeCall('aiChat', {
         reqId: reqId,
         deepThink: !!chatState.deepThink,
-        messages: ses.messages.map(function(m){ return { role:m.role, text:m.text }; })
+        messages: ses.messages.map(function(m){ return { role:m.role, text:m.text }; }),
+        dev: devChatPayload()
       });
       delete _aiStreamState[reqId];
       if(res && res.ok){
@@ -4069,7 +4075,8 @@
     let aiCfg = null;
     try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
     const multiRound = !!(aiCfg && aiCfg.multiRound);
-    const maxIssues = (aiCfg && aiCfg.maxIssues) ? Number(aiCfg.maxIssues) : 20;
+    const maxIssues = devGet('maxIssues');
+    const maxRounds = multiRound ? devGet('maxRounds') : 1;
 
     let ignoredSet = new Set();
     try{
@@ -4091,7 +4098,7 @@
     aiState.streamChars = 0;
     aiState.error = null;
     aiState.errKind = null;
-    aiState.maxRound = multiRound ? 3 : 1;
+    aiState.maxRound = maxRounds;
     aiState.round = 1;
     renderAiDrawer();
 
@@ -4132,7 +4139,8 @@
           text: text,
           sentences: sentences.map(function(x){ return { p:x.p, s:x.s, text:x.text }; }),
           round: r,
-          seen: (r > 1 && multiRound) ? promptSeen.slice() : []
+          seen: (r > 1 && multiRound) ? promptSeen.slice() : [],
+          dev: devCheckPayload()
         };
         const res = await bridgeCall('aiCheck', payload);
         delete _aiStreamState[reqId];
@@ -4311,6 +4319,221 @@
     if($('#btnThdNewSave')) $('#btnThdNewSave').addEventListener('click', saveThreadNew);
     if(thdNewMaskEl) thdNewMaskEl.addEventListener('click', function(e){ if(e.target===thdNewMaskEl) closeThreadNew(); });
   })();
+
+
+  // ---------------- 开发者模式 UI ----------------
+  let devTapCount=0, devTapTimer=null;
+
+  function bindDevTap(){
+    const el=$('#setAboutVer');
+    if(!el || el._devTapBound) return;
+    el._devTapBound=true;
+    el.addEventListener('click', function(){
+      devTapCount++;
+      if(devTapTimer) clearTimeout(devTapTimer);
+      devTapTimer=setTimeout(function(){ devTapCount=0; }, 1500);
+      if(devTapCount < 7) return;
+      devTapCount=0;
+      if(!devOn()){
+        if(!memConfirm('开启开发者模式？')) return;
+        if(!S.cfg) S.cfg={};
+        S.cfg.devOn=true;
+        saveCfg();
+        openSettingsPage();
+        toast('开发者模式已开启');
+      }else{
+        if(!memConfirm('关闭开发者模式？改过的值会保留，只是不再显示。')) return;
+        S.cfg.devOn=false;
+        saveCfg();
+        openSettingsPage();
+        toast('开发者模式已关闭');
+      }
+    });
+  }
+
+  function renderDevSection(){
+    const wrap=$('#devSecWrap');
+    if(!wrap) return;
+    if(!devOn()){
+      wrap.style.display='none';
+      wrap.innerHTML='';
+      return;
+    }
+    wrap.style.display='';
+    const pRows=DEV_PROMPT_KEYS.map(function(k){
+      const d=DEV_DEFS[k];
+      return '<div class="set-row" style="display:block;padding:10px 12px">'+
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">'+
+          '<span style="flex:1;font-size:13px;color:var(--sub)">'+esc(d.label)+'</span>'+
+          '<button id="devSave_'+k+'" style="padding:4px 10px;font-size:12.5px">保存</button>'+
+          '<button id="devReset_'+k+'" class="ghost" style="padding:4px 8px;font-size:12px">恢复默认</button>'+
+        '</div>'+
+        '<textarea id="devP_'+k+'" style="width:100%;min-height:86px;font-size:13px;line-height:1.5;border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--card);color:var(--fg)"></textarea>'+
+      '</div>';
+    }).join('');
+    const nRows=DEV_NUM_KEYS.map(function(k){
+      const d=DEV_DEFS[k];
+      return '<div class="set-row"><label>'+esc(d.label)+'</label>'+
+        '<input id="devN_'+k+'" type="number" min="'+d.min+'" max="'+d.max+'" step="'+(k==='temperature'?'0.1':'1')+'" style="width:96px">'+
+        '<span style="color:var(--sub);font-size:11.5px;min-width:86px">'+d.min+' ~ '+d.max+'</span>'+
+        '<button id="devReset_'+k+'" class="ghost" style="padding:4px 8px;font-size:12px">恢复默认</button></div>';
+    }).join('');
+
+    wrap.innerHTML=
+      '<div class="set-sec"><div class="set-sec-t">开发者</div><div class="set-card">'+
+        '<div class="set-row"><span style="flex:1;color:var(--sub);font-size:12.5px">改完立即生效；关闭后隐藏但保留</span>'+
+          '<button id="devOffBtn" class="ghost">关闭</button>'+
+          '<button id="devResetAllBtn">全部恢复默认</button></div>'+
+        pRows + nRows +
+      '</div></div>'+
+      '<div class="set-sec"><div class="set-card">'+
+        '<div class="set-row"><span style="flex:1;color:var(--sub);font-size:12.5px">提示词 + 参数，可跨机器复制</span>'+
+          '<button id="devExportBtn">导出配置</button><button id="devImportBtn">导入配置</button></div>'+
+      '</div></div>';
+
+    DEV_PROMPT_KEYS.forEach(function(k){
+      const ta=$('#devP_'+k);
+      if(ta) ta.value=devGet(k);
+      const sb=$('#devSave_'+k);
+      if(sb) sb.addEventListener('click', function(){ devSavePrompt(k); });
+      const rb=$('#devReset_'+k);
+      if(rb) rb.addEventListener('click', function(){ devResetOne(k); });
+    });
+    DEV_NUM_KEYS.forEach(function(k){
+      const inp=$('#devN_'+k);
+      if(inp){
+        inp.value=String(devGet(k));
+        inp.addEventListener('change', function(){ devSetNum(k, inp.value, inp); });
+      }
+      const rb=$('#devReset_'+k);
+      if(rb) rb.addEventListener('click', function(){ devResetOne(k); });
+    });
+    const off=$('#devOffBtn');
+    if(off) off.addEventListener('click', function(){
+      if(!memConfirm('关闭开发者模式？改过的值会保留，只是不再显示。')) return;
+      S.cfg.devOn=false;
+      saveCfg();
+      openSettingsPage();
+      toast('开发者模式已关闭');
+    });
+    const ra=$('#devResetAllBtn');
+    if(ra) ra.addEventListener('click', function(){ devResetAll(); });
+    const ex=$('#devExportBtn');
+    if(ex) ex.addEventListener('click', function(){ devExport(); });
+    const im=$('#devImportBtn');
+    if(im) im.addEventListener('click', function(){ devImport(); });
+  }
+
+  function devEnsureCfg(){
+    if(!S.cfg) S.cfg={};
+    if(!S.cfg.dev || typeof S.cfg.dev!=='object') S.cfg.dev={};
+    return S.cfg.dev;
+  }
+
+  function devSavePrompt(key){
+    const ta=$('#devP_'+key);
+    const v=ta ? String(ta.value||'') : '';
+    if(!v.trim()){ toast('提示词不能为空'); return false; }
+    devEnsureCfg()[key]=v;
+    saveCfg();
+    toast('已保存');
+    return true;
+  }
+
+  function devSetNum(key, raw, el){
+    const d=DEV_DEFS[key];
+    if(!d) return false;
+    const n=Number(String(raw==null?'':raw).trim());
+    if(!isFinite(n) || n<d.min || n>d.max){
+      toast('「'+d.label+'」允许 '+d.min+' ~ '+d.max);
+      if(el) el.value=String(devGet(key));
+      return false;
+    }
+    devEnsureCfg()[key]=n;
+    saveCfg();
+    if(el) el.value=String(n);
+    return true;
+  }
+
+  function devResetOne(key){
+    if(S.cfg && S.cfg.dev && Object.prototype.hasOwnProperty.call(S.cfg.dev, key)){
+      delete S.cfg.dev[key];
+      saveCfg();
+    }
+    renderDevSection();
+    toast('已恢复默认');
+  }
+
+  function devResetAll(){
+    if(!memConfirm('把全部开发者配置恢复默认？')) return;
+    if(S.cfg) S.cfg.dev={};
+    saveCfg();
+    renderDevSection();
+    toast('已全部恢复默认');
+  }
+
+  function devExport(){
+    const prompts={}, params={};
+    DEV_PROMPT_KEYS.forEach(function(k){ prompts[k]=devGet(k); });
+    DEV_NUM_KEYS.forEach(function(k){ params[k]=devGet(k); });
+    const json=JSON.stringify({ app:'码字台', version:'1.3.7', prompts:prompts, params:params }, null, 2);
+    devIoDialog('导出配置', json, null, '复制');
+  }
+
+  function devImport(){
+    devIoDialog('导入配置（粘贴 JSON）', '', function(text){ return devApplyJson(text); }, '应用');
+  }
+
+  function devApplyJson(text){
+    let obj=null;
+    try{ obj=JSON.parse(String(text||'')); }catch(e){ toast('JSON 解析失败'); return false; }
+    if(!obj || typeof obj!=='object'){ toast('JSON 解析失败'); return false; }
+    const srcP=(obj.prompts && typeof obj.prompts==='object') ? obj.prompts : obj;
+    const srcN=(obj.params && typeof obj.params==='object') ? obj.params : obj;
+    const next={};
+    for(let i=0;i<DEV_PROMPT_KEYS.length;i++){
+      const k=DEV_PROMPT_KEYS[i];
+      const v=srcP[k];
+      if(typeof v==='string' && v.trim()) next[k]=v;
+    }
+    for(let i=0;i<DEV_NUM_KEYS.length;i++){
+      const k=DEV_NUM_KEYS[i];
+      const d=DEV_DEFS[k];
+      if(srcN[k]===undefined || srcN[k]===null) continue;
+      const n=Number(srcN[k]);
+      if(!isFinite(n) || n<d.min || n>d.max){
+        toast('「'+d.label+'」超出允许范围 '+d.min+' ~ '+d.max);
+        return false;
+      }
+      next[k]=n;
+    }
+    if(!S.cfg) S.cfg={};
+    S.cfg.dev=next;
+    saveCfg();
+    renderDevSection();
+    toast('配置已导入');
+    return true;
+  }
+
+  function devIoDialog(title, value, onOk, okLabel){
+    const mask=document.createElement('div');
+    mask.className='mask'; mask.style.alignItems='center'; mask.style.padding='16px';
+    mask.innerHTML='<div class="modal-card" style="width:100%;max-width:520px">'+
+      '<h3>'+esc(title)+'</h3>'+
+      '<textarea id="devIoText" style="width:100%;height:220px;font-size:12.5px;line-height:1.5;border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--card);color:var(--fg)"></textarea>'+
+      '<div class="btns"><button id="devIoCancel">关闭</button><button id="devIoOk" class="pri">'+esc(okLabel||'确定')+'</button></div>'+
+    '</div>';
+    document.body.appendChild(mask);
+    const ta=mask.querySelector('#devIoText');
+    if(ta) ta.value=value||'';
+    const cancel=mask.querySelector('#devIoCancel');
+    if(cancel) cancel.addEventListener('click', function(){ mask.remove(); });
+    const ok=mask.querySelector('#devIoOk');
+    if(ok) ok.addEventListener('click', function(){
+      if(!onOk){ try{ ta.focus(); ta.select(); }catch(e){} toast('已全选，可复制'); return; }
+      if(onOk(ta.value)) mask.remove();
+    });
+  }
 
   function openCatPage(){
     renderCatPage();
@@ -4546,6 +4769,75 @@
   ];
   const MEM_AI_SYS='你在帮一个小说写作 App 设计"设定大类"。用户给一个类别名，你只输出一句 20~40 字的中文说明：'
     +'这一类推该放什么内容，供 AI 归类用。不要解释、不要以标点开头。';
+
+  // ================= 开发者模式（提示词与各项上限，存 meta.cfg.dev） =================
+  const DEV_CHECK_SYSTEM = '你是中文校对。下面给出按 段号-句号 编号的正文。\n'
+    +'只输出 JSON：{"issues":[{"p":段号,"s":句号,"kind":"错别字|语病|标点|重复|其他","quote":"原文最多12字","reason":"一句话原因","suggest":"建议改法"}]}\n'
+    +'规则：只报真正的问题，宁少勿多；quote 必须是原文片段；不要解释、不要 markdown。';
+  const DEV_CHECK_USER = '{p}-{s}\t{text}';
+  const DEV_CHECK_EXTRA = '上面已经报过下面这些位置，只报没提过的新问题：';
+  const DEV_CHAT_SYSTEM = '你是码字台里的 AI 创作助手。\n'
+    +'当前仅提供三个严格只读工具，如需要查阅用户的小说内容，请单独输出一行工具指令（不要加多余文字）：\n'
+    +'1) [[tool: list_books {}]]  —— 列出书架上的书名和章数\n'
+    +'2) [[tool: list_chapters {"book":"书名","from":1,"count":50}]]  —— 列出章节目录（最多50条）\n'
+    +'3) [[tool: read_chapter {"book":"书名","chapter":1}]]  —— 读取指定章节正文\n'
+    +'硬约束：这些工具只是阅读，任何情况下都不许修改正文，也不许编造未读取到的正文内容。';
+
+  const DEV_DEFS = {
+    p_check_system:   { t:'p', def:DEV_CHECK_SYSTEM, label:'查病句 · system' },
+    p_check_user:     { t:'p', def:DEV_CHECK_USER,   label:'查病句 · 用户段模板' },
+    p_check_extra:    { t:'p', def:DEV_CHECK_EXTRA,  label:'多轮自检 · 追加要求' },
+    p_mem_desc:       { t:'p', def:MEM_AI_SYS,       label:'AI 写大类描述 · system' },
+    p_chat_system:    { t:'p', def:DEV_CHAT_SYSTEM,  label:'对话页 · system' },
+    maxTokens:            { t:'n', def:4000, min:100,  max:8000,  label:'max_tokens' },
+    temperature:          { t:'n', def:0.2,  min:0,    max:2,     label:'temperature' },
+    maxIssues:            { t:'n', def:20,   min:1,    max:100,   label:'单次最多报几条' },
+    maxRounds:            { t:'n', def:3,    min:1,    max:5,     label:'多轮自检最多几轮' },
+    connectTimeoutSec:    { t:'n', def:15,   min:5,    max:60,    label:'连接超时（秒）' },
+    readTimeoutSec:       { t:'n', def:90,   min:10,   max:300,   label:'读取超时（秒）' },
+    readChapterMaxChars:  { t:'n', def:8000, min:500,  max:30000, label:'read_chapter 单次最多送字数' },
+    windowSegments:       { t:'n', def:20,   min:5,    max:100,   label:'超长章渲染段数（前后各）' },
+    importBatch:          { t:'n', def:500,  min:50,   max:2000,  label:'导入分批大小（章/批）' },
+    backupKeep:           { t:'n', def:30,   min:1,    max:60,    label:'自动备份保留份数' }
+  };
+  const DEV_PROMPT_KEYS = ['p_check_system','p_check_user','p_check_extra','p_mem_desc','p_chat_system'];
+  const DEV_NUM_KEYS = ['maxTokens','temperature','maxIssues','maxRounds','connectTimeoutSec',
+    'readTimeoutSec','readChapterMaxChars','windowSegments','importBatch','backupKeep'];
+
+  function devOn(){ return !!(S.cfg && S.cfg.devOn); }
+  function devGet(key){
+    const d=DEV_DEFS[key];
+    if(!d) return undefined;
+    const v=(S.cfg && S.cfg.dev) ? S.cfg.dev[key] : undefined;
+    if(d.t==='p') return (typeof v==='string' && v.length) ? v : d.def;
+    const n=Number(v);
+    if(!isFinite(n)) return d.def;
+    return Math.max(d.min, Math.min(d.max, n));
+  }
+  function devCheckPayload(){
+    return {
+      system: devGet('p_check_system'),
+      userTemplate: devGet('p_check_user'),
+      extra: devGet('p_check_extra'),
+      maxTokens: devGet('maxTokens'),
+      temperature: devGet('temperature'),
+      maxIssues: devGet('maxIssues'),
+      connectTimeoutSec: devGet('connectTimeoutSec'),
+      readTimeoutSec: devGet('readTimeoutSec'),
+      readChapterMaxChars: devGet('readChapterMaxChars')
+    };
+  }
+  function devChatPayload(){
+    return {
+      chatSystem: devGet('p_chat_system'),
+      maxTokens: devGet('maxTokens'),
+      temperature: devGet('temperature'),
+      connectTimeoutSec: devGet('connectTimeoutSec'),
+      readTimeoutSec: devGet('readTimeoutSec'),
+      readChapterMaxChars: devGet('readChapterMaxChars')
+    };
+  }
+
   const mem={ loaded:false, loading:false, cats:[], items:[], threads:[], cat:'character',
     sort:'book', detailId:null, detailNew:false, editingCat:null, thdOpen:{ un:true, rs:false }, flashTimer:null };
   const _memFiles={ categories:'', items:'', threads:'' };
@@ -5098,7 +5390,8 @@
       const res=await bridgeCall('aiChat',{
         reqId:'memdesc_'+Date.now(),
         deepThink:false,
-        messages:[{ role:'user', text:MEM_AI_SYS+'\n类别名：'+name }]
+        messages:[{ role:'user', text:devGet('p_mem_desc')+'\n类别名：'+name }],
+        dev: devChatPayload()
       });
       if(res && res.ok && res.reply){
         const txt=String(res.reply).trim().replace(/^[，。；：、\s]+/,'');

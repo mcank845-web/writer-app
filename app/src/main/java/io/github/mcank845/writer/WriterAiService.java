@@ -74,6 +74,12 @@ public final class WriterAiService {
     public static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
     public static final String DEFAULT_MODEL = "deepseek-flash";
     public static final int DEFAULT_TIMEOUT_SEC = 90;
+    public static final int DEFAULT_MAX_TOKENS = 4000;
+    public static final double DEFAULT_TEMPERATURE = 0.2d;
+    /** 查病句用户段的默认模板（占位符 {p} {s} {text}）。 */
+    public static final String DEFAULT_CHECK_USER_TEMPLATE = "{p}-{s}\t{text}";
+    /** 多轮自检追加要求的默认抬头。 */
+    public static final String DEFAULT_CHECK_EXTRA = "上面已经报过下面这些位置，只报没提过的新问题：";
     public static final int DEFAULT_MAX_ISSUES = 20;
     public static final int CONNECT_TIMEOUT_MS = 15000;
     public static final int MODELS_TIMEOUT_MS = 10000;
@@ -99,6 +105,15 @@ public final class WriterAiService {
         int timeoutSec;
         int maxIssues;
         boolean multiRound;
+        int maxTokens = DEFAULT_MAX_TOKENS;
+        double temperature = DEFAULT_TEMPERATURE;
+        int connectTimeoutMs = CONNECT_TIMEOUT_MS;
+        int readTimeoutMs = 0;
+        int readChapterMaxChars = READ_CHAPTER_MAX_CHARS;
+        String checkSystem = SYSTEM_PROMPT;
+        String checkUserTpl = DEFAULT_CHECK_USER_TEMPLATE;
+        String checkExtra = DEFAULT_CHECK_EXTRA;
+        String chatSystem = CHAT_SYSTEM_PROMPT;
         double inPricePer1k;
         double outPricePer1k;
     }
@@ -358,6 +373,41 @@ public final class WriterAiService {
         return out;
     }
 
+    /**
+     * 开发者模式下由前端附带的覆盖项：提示词与各项上限。
+     * 只覆盖取值，不改任何判定结构与流程；缺字段/空串/越界一律忽略，回到默认。
+     */
+    static AiCfg applyDevOverride(AiCfg cfg, JSONObject dev) {
+        if (cfg == null || dev == null) return cfg;
+        String sys = dev.optString("system", "");
+        if (!sys.trim().isEmpty()) cfg.checkSystem = sys;
+        String tpl = dev.optString("userTemplate", "");
+        if (!tpl.trim().isEmpty()) cfg.checkUserTpl = tpl;
+        String extra = dev.optString("extra", "");
+        if (!extra.trim().isEmpty()) cfg.checkExtra = extra;
+        String chatSys = dev.optString("chatSystem", "");
+        if (!chatSys.trim().isEmpty()) cfg.chatSystem = chatSys;
+        int mt = dev.optInt("maxTokens", 0);
+        if (mt > 0) cfg.maxTokens = Math.max(100, Math.min(8000, mt));
+        if (dev.has("temperature") && !dev.isNull("temperature")) {
+            double t = dev.optDouble("temperature", DEFAULT_TEMPERATURE);
+            if (!Double.isNaN(t)) cfg.temperature = Math.max(0d, Math.min(2d, t));
+        }
+        int mi = dev.optInt("maxIssues", 0);
+        if (mi > 0) cfg.maxIssues = Math.max(1, Math.min(100, mi));
+        int ct = dev.optInt("connectTimeoutSec", 0);
+        if (ct > 0) cfg.connectTimeoutMs = Math.max(5, Math.min(60, ct)) * 1000;
+        int rt = dev.optInt("readTimeoutSec", 0);
+        if (rt > 0) cfg.readTimeoutMs = Math.max(10, Math.min(300, rt)) * 1000;
+        int rc = dev.optInt("readChapterMaxChars", 0);
+        if (rc > 0) cfg.readChapterMaxChars = Math.max(500, Math.min(30000, rc));
+        return cfg;
+    }
+
+    private static int readTimeoutMs(AiCfg cfg) {
+        return cfg.readTimeoutMs > 0 ? cfg.readTimeoutMs : cfg.timeoutSec * 1000;
+    }
+
     private ChatProvider providerFor(AiCfg cfg) {
         return "anthropic".equals(cfg.protocol) ? anthropicProvider : openAiProvider;
     }
@@ -574,7 +624,8 @@ public final class WriterAiService {
         long t0 = System.currentTimeMillis();
         String reqId = payload != null ? payload.optString("reqId", "") : "";
         String chapterId = payload != null ? payload.optString("chapterId", "") : "";
-        AiCfg cfg = toAiCfg(readCfgObject(), null);
+        AiCfg cfg = applyDevOverride(toAiCfg(readCfgObject(), null),
+                payload != null ? payload.optJSONObject("dev") : null);
 
         JSONArray sentences = payload != null ? payload.optJSONArray("sentences") : null;
         JSONArray seenArr = payload != null ? payload.optJSONArray("seen") : null;
@@ -582,8 +633,11 @@ public final class WriterAiService {
         String rawText = payload != null ? payload.optString("text", "") : "";
 
         Set<String> validKeys = new HashSet<>();
-        String userPrompt = buildUserPrompt(sentences, rawText, round, seenArr, validKeys);
-        int promptChars = SYSTEM_PROMPT.length() + userPrompt.length();
+        String sysPrompt = (cfg.checkSystem == null || cfg.checkSystem.trim().isEmpty())
+                ? SYSTEM_PROMPT : cfg.checkSystem;
+        String userPrompt = buildUserPrompt(sentences, rawText, round, seenArr, validKeys,
+                cfg.checkUserTpl, cfg.checkExtra);
+        int promptChars = sysPrompt.length() + userPrompt.length();
 
         String key = readKey();
         if (key.isEmpty()) {
@@ -609,7 +663,7 @@ public final class WriterAiService {
         String replyText = "";
         try {
             replyText = providerFor(cfg).chatStream(
-                    cfg, key, SYSTEM_PROMPT, userPrompt, 4000, true, callback, reqId);
+                    cfg, key, sysPrompt, userPrompt, cfg.maxTokens, true, callback, reqId);
             int replyChars = replyText.length();
             long elapsedMs = System.currentTimeMillis() - t0;
 
@@ -800,8 +854,8 @@ public final class WriterAiService {
             try {
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(cfg.timeoutSec * 1000);
+                conn.setConnectTimeout(cfg.connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs(cfg));
                 conn.setDoInput(true);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Authorization", "Bearer " + key);
@@ -823,7 +877,7 @@ public final class WriterAiService {
                     }
                     body.put("messages", msgs);
                     body.put("stream", true);
-                    body.put("temperature", 0.2d);
+                    body.put("temperature", cfg.temperature);
                     body.put("max_tokens", maxTokens);
                     if (includeThinkingAndFormat) {
                         if (deepThinkOverride != null) {
@@ -1026,8 +1080,8 @@ public final class WriterAiService {
             try {
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(cfg.timeoutSec * 1000);
+                conn.setConnectTimeout(cfg.connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs(cfg));
                 conn.setDoInput(true);
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Authorization", "Bearer " + key);
@@ -1051,7 +1105,7 @@ public final class WriterAiService {
                     }
                     body.put("messages", msgs);
                     body.put("stream", true);
-                    body.put("temperature", 0.2d);
+                    body.put("temperature", cfg.temperature);
                 } catch (JSONException ignored) {
                 }
 
@@ -1199,8 +1253,12 @@ public final class WriterAiService {
             String rawText,
             int round,
             JSONArray seenArr,
-            Set<String> validKeysOut
+            Set<String> validKeysOut,
+            String lineTpl,
+            String extraHint
     ) {
+        String tpl = (lineTpl == null || lineTpl.trim().isEmpty()) ? DEFAULT_CHECK_USER_TEMPLATE : lineTpl;
+        String hint = (extraHint == null || extraHint.trim().isEmpty()) ? DEFAULT_CHECK_EXTRA : extraHint;
         StringBuilder sb = new StringBuilder();
         if (sentences != null && sentences.length() > 0) {
             for (int i = 0; i < sentences.length(); i++) {
@@ -1211,7 +1269,7 @@ public final class WriterAiService {
                 String t = item.optString("text", "").trim();
                 if (p < 0 || s < 0 || t.isEmpty()) continue;
                 validKeysOut.add(p + "-" + s);
-                sb.append(p).append('-').append(s).append('\t').append(t).append('\n');
+                sb.append(renderLine(tpl, p, s, t, "")).append('\n');
             }
         } else if (rawText != null && !rawText.isEmpty()) {
             String[] lines = rawText.replace("\r\n", "\n").split("\n");
@@ -1220,13 +1278,13 @@ public final class WriterAiService {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty()) continue;
                 validKeysOut.add(p + "-0");
-                sb.append(p).append("-0\t").append(trimmed).append('\n');
+                sb.append(renderLine(tpl, p, 0, trimmed, "")).append('\n');
                 p++;
             }
         }
 
         if (round > 1 && seenArr != null && seenArr.length() > 0) {
-            sb.append("\n已报清单（位置+类型，不含原文，请只报上面没提过的新问题）：\n");
+            sb.append('\n').append(hint).append('\n');
             for (int i = 0; i < seenArr.length(); i++) {
                 JSONObject si = seenArr.optJSONObject(i);
                 if (si == null) continue;
@@ -1234,10 +1292,23 @@ public final class WriterAiService {
                 int s = si.optInt("s", -1);
                 if (p < 0 || s < 0) continue;
                 String kind = si.optString("kind", "其他");
-                sb.append(p).append('-').append(s).append('\t').append(kind).append('\n');
+                sb.append(renderLine(tpl, p, s, "", kind)).append('\n');
             }
         }
         return sb.toString().trim();
+    }
+
+    /** 按模板渲染一行：{p} / {s} / {text} / {kind}；模板缺 {text} 时补在最右，防止句子被吞掉。 */
+    private static String renderLine(String tpl, int p, int s, String text, String kind) {
+        String out = tpl
+                .replace("{p}", String.valueOf(p))
+                .replace("{s}", String.valueOf(s))
+                .replace("{text}", text == null ? "" : text)
+                .replace("{kind}", kind == null ? "" : kind);
+        if (tpl.indexOf("{text}") < 0 && text != null && !text.isEmpty()) {
+            out = out + '\t' + text;
+        }
+        return out;
     }
 
     /** 解析并过滤模型输出的 issues JSON；越界丢弃、同 (p,s) 仅保留第一条、超过 maxIssues 截断。 */
@@ -1722,9 +1793,13 @@ public final class WriterAiService {
         boolean deepThink = payload != null && payload.optBoolean("deepThink", false);
         AiCfg cfg = toAiCfg(readCfgObject(), null);
 
+        cfg = applyDevOverride(cfg, payload != null ? payload.optJSONObject("dev") : null);
+        String chatSystem = (cfg.chatSystem == null || cfg.chatSystem.trim().isEmpty())
+                ? CHAT_SYSTEM_PROMPT : cfg.chatSystem;
+
         JSONArray inputMsgs = payload != null ? payload.optJSONArray("messages") : null;
         JSONArray convMsgs = new JSONArray();
-        int promptChars = CHAT_SYSTEM_PROMPT.length();
+        int promptChars = chatSystem.length();
         if (inputMsgs != null) {
             for (int i = 0; i < inputMsgs.length(); i++) {
                 JSONObject m = inputMsgs.optJSONObject(i);
@@ -1765,7 +1840,7 @@ public final class WriterAiService {
             for (int toolRound = 0; toolRound <= MAX_TOOL_ROUNDS; toolRound++) {
                 if (cancelFlag.get()) break;
                 String rawTurn = providerFor(cfg).chatMessagesStream(
-                        cfg, key, CHAT_SYSTEM_PROMPT, convMsgs, 4000, false, deepThink, cb, reqId, cancelFlag);
+                        cfg, key, chatSystem, convMsgs, cfg.maxTokens, false, deepThink, cb, reqId, cancelFlag);
                 totalReplyChars += rawTurn.length();
                 if (cancelFlag.get()) {
                     finalReply = stripToolLines(rawTurn);
@@ -1785,7 +1860,8 @@ public final class WriterAiService {
 
                 String toolName = m.group(1);
                 String toolArgsJson = m.group(2) == null ? "{}" : m.group(2);
-                String toolResult = executeReadOnlyTool(toolName, toolArgsJson, lib, toolReads);
+                String toolResult = executeReadOnlyTool(toolName, toolArgsJson, lib, toolReads,
+                        cfg.readChapterMaxChars);
 
                 convMsgs.put(new JSONObject().put("role", "assistant").put("content", rawTurn));
                 convMsgs.put(new JSONObject().put("role", "user").put("content",
@@ -1847,6 +1923,16 @@ public final class WriterAiService {
             String argsJson,
             ReadOnlyLibrary lib,
             JSONArray toolReadsOut
+    ) {
+        return executeReadOnlyTool(toolName, argsJson, lib, toolReadsOut, READ_CHAPTER_MAX_CHARS);
+    }
+
+    static String executeReadOnlyTool(
+            String toolName,
+            String argsJson,
+            ReadOnlyLibrary lib,
+            JSONArray toolReadsOut,
+            int readMaxChars
     ) {
         if (lib == null) return "{\"error\":\"书库未就绪\"}";
         JSONObject args;
@@ -1954,9 +2040,10 @@ public final class WriterAiService {
                 int seq = ch.optInt("seq", targetSeq > 0 ? targetSeq : 0);
                 String content = ch.optString("content", "");
                 int words = WriterFileStore.countWords(content);
-                if (content.length() > READ_CHAPTER_MAX_CHARS) {
-                    int omitted = content.length() - READ_CHAPTER_MAX_CHARS;
-                    content = content.substring(0, READ_CHAPTER_MAX_CHARS) + "\n（以下省略 " + omitted + " 字）";
+                int cap = readMaxChars > 0 ? readMaxChars : READ_CHAPTER_MAX_CHARS;
+                if (content.length() > cap) {
+                    int omitted = content.length() - cap;
+                    content = content.substring(0, cap) + "\n（以下省略 " + omitted + " 字）";
                 }
 
                 if (toolReadsOut != null) {

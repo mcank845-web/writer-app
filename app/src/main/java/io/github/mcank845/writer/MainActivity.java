@@ -814,7 +814,10 @@ public final class MainActivity extends Activity {
                             );
                             if (wRes.optBoolean("ok", false)) {
                                 store.setLastAutoBackupYmd(ymd);
-                                SafWorkspaceHelper.pruneOldAutoBackups(MainActivity.this, 30);
+                                int keepMax = p.optInt("keep", 30);
+                                if (keepMax < 1) keepMax = 1;
+                                if (keepMax > 60) keepMax = 60;
+                                SafWorkspaceHelper.pruneOldAutoBackups(MainActivity.this, keepMax);
                                 wRes.put("wrote", true);
                             }
                             sendJsResult(reqId, true, wRes);
