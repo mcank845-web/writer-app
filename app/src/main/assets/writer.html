@@ -4797,32 +4797,156 @@
     }
   }
 
-  function openMigrationGuide(){
+  // B15：旧版迁移向导（分步引导 + 支持范围与限制透明说明 + 迁入渠道 + 迁移后库校验）
+  function openMigrationGuide(initialStep){
     if(guardReadonly()) return;
-    if(document.querySelector('#migModal')) return;
+    const oldModal = document.querySelector('#migModal');
+    if(oldModal) oldModal.remove();
+
+    let step = (initialStep===2 || initialStep===3) ? initialStep : 1;
+    const totalBooks = S.books.length;
+    const totalChs = S.books.reduce(function(m,b){ return m + (Number(b && b.chaptersCount)||0); }, 0);
+    const totalWords = S.books.reduce(function(m,b){ return m + (Number(b && b.words)||0); }, 0);
+
     const mask=document.createElement('div'); mask.className='mask'; mask.id='migModal';
     mask.style.alignItems='center'; mask.style.padding='16px';
     const card=document.createElement('div'); card.className='modal-card';
-    card.innerHTML=
-      '<h3>旧数据迁移引导</h3>'+
-      '<p><b>第一步：</b>请先在旧浏览器打开「码字台」点击「备份」导出 .json 文件，切勿清理浏览器缓存或卸载旧入口。</p>'+
-      '<p class="hint">第二步：点击下面按钮选择刚导出的备份 .json（支持带 UTF-8 BOM 的旧备份）。采用追加合并，不覆盖当前书库。</p>'+
-      '<div class="btns">'+
-        '<button class="pri" id="migPickBtn">选择旧备份 .json 导入</button>'+
-        '<button id="migSkipBtn">跳过（先使用空书架）</button>'+
-      '</div>';
+    card.style.maxWidth='520px'; card.style.maxHeight='86vh';
+    card.style.display='flex'; card.style.flexDirection='column';
     mask.appendChild(card);
     document.body.appendChild(mask);
-    card.querySelector('#migPickBtn').addEventListener('click',function(){
-      mask.remove();
-      $('#fileImport').click();
-    });
-    card.querySelector('#migSkipBtn').addEventListener('click',async function(){
-      mask.remove();
-      S.migrationSkipped=true;
-      try{ await sPut('meta',{k:'migrationSkipped',v:true}); }catch(e){}
-      renderWsBar();
-    });
+
+    function renderStep(){
+      const navHtml =
+        '<div style="display:flex;gap:6px;margin-bottom:10px;font-size:12px">'+
+          '<button type="button" class="'+(step===1?'pri':'')+'" data-step="1" style="flex:1;padding:6px">1. 支持范围</button>'+
+          '<button type="button" class="'+(step===2?'pri':'')+'" data-step="2" style="flex:1;padding:6px">2. 导入数据</button>'+
+          '<button type="button" class="'+(step===3?'pri':'')+'" data-step="3" style="flex:1;padding:6px">3. 迁移核对</button>'+
+        '</div>';
+
+      let bodyHtml = '';
+      let footHtml = '';
+      if(step===1){
+        bodyHtml =
+          '<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);font-size:12.5px;margin-bottom:8px">'+
+            '当前书库：<b>'+totalBooks+' 本</b> · '+totalChs+' 章 · '+totalWords+' 字 · 工作区'+(X.wsConnected?'已授权':'未授权')+
+          '</div>'+
+          '<div style="font-size:13px;font-weight:600;margin:4px 0">支持自动迁移的数据</div>'+
+          '<ul style="margin:4px 0 10px 18px;padding:0;font-size:12.5px;line-height:1.65;color:var(--fg)">'+
+            '<li><b>码字台 v1.x / 网页版 / Android 旧版 `.json` 备份</b>：兼容 UTF-8 BOM 与老分片前索引，超 2000 章或 8 MB 自动安全分批导入；可含设定、伏笔与大类。</li>'+
+            '<li><b>工作区 `_备份/` 自动备份</b>：连接工作区目录后可直接列出并按「追加合并」或「覆盖恢复（先留回滚快照）」还原。</li>'+
+            '<li><b>外部分章 `.txt` 文件</b>：选定目标书后批量追加为新章节，自动清理多余空行并补全段首缩进。</li>'+
+          '</ul>'+
+          '<div style="font-size:13px;font-weight:600;margin:4px 0;color:var(--danger)">目前做不到（需要你提前处理）</div>'+
+          '<ul style="margin:4px 0 6px 18px;padding:0;font-size:12.5px;line-height:1.65;color:var(--sub)">'+
+            '<li>无法直接读取其它封闭/加密写作 App 的私有数据库，请先在原 App 导出为 `.json` 或 `.txt`。</li>'+
+            '<li>暂不支持直接把整本 `.docx` 反向拆章导入（仅支持导出 `.docx`）。</li>'+
+            '<li>未勾选「包含 API Key」的旧备份迁移后需在「设置 → AI」重填一次 Key；未打包的旧插图需在章内重新插入。</li>'+
+          '</ul>';
+        footHtml =
+          '<button class="pri" id="migNext2" type="button">下一步：选择导入文件</button>'+
+          '<button id="migSkipBtn" type="button">暂不迁移</button>';
+      } else if(step===2){
+        bodyHtml =
+          '<p style="font-size:13px;line-height:1.6;margin:4px 0 10px">请选择要迁入的数据来源（推荐「手机 `.json` 备份」，全程采用追加合并，不会删掉已有书目）：</p>'+
+          '<div style="display:flex;flex-direction:column;gap:8px">'+
+            '<button class="pri" id="migPickJson" type="button" style="padding:10px 12px;text-align:left">A · 从手机选择旧备份 `.json`（v1.x 全库 / 单本导出）</button>'+
+            '<button id="migPickAutoBak" type="button" style="padding:10px 12px;text-align:left">B · 从工作区 `_备份/` 恢复自动备份</button>'+
+            '<button id="migPickTxt" type="button" style="padding:10px 12px;text-align:left">C · 批量导入分章 `.txt`（先选书或新建目标书）</button>'+
+          '</div>'+
+          '<p class="hint" style="margin-top:10px">提示：大书备份导入结束后，请回到第 3 步运行「完整性核对」确认零缺章。</p>';
+        footHtml =
+          '<button id="migPrev1" type="button">上一步</button>'+
+          '<button class="pri" id="migNext3" type="button">已导入，去核对 →</button>';
+      } else {
+        bodyHtml =
+          '<p style="font-size:13px;line-height:1.6;margin:4px 0 8px">点击下方按钮校验当前书架摘要与磁盘 `chapters/*.json` 实际章节文件是否一致（不改任何正文）：</p>'+
+          '<div id="migVerifyBox" style="padding:10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);font-size:12.5px;line-height:1.6;color:var(--sub)">'+
+            '当前内存中书架：<b>'+totalBooks+' 本</b> · '+totalChs+' 章 · '+totalWords+' 字。<br>点击「开始核对」验证落盘数据完整性。'+
+          '</div>';
+        footHtml =
+          '<button class="pri" id="migRunVerify" type="button">开始核对书库</button>'+
+          '<button id="migDoneBtn" type="button">完成关闭</button>';
+      }
+
+      card.innerHTML=
+        '<h3>旧版迁移向导</h3>'+
+        navHtml+
+        '<div style="overflow-y:auto;flex:1 1 auto;padding-right:4px">'+bodyHtml+'</div>'+
+        '<div class="btns" style="margin-top:10px">'+footHtml+'</div>';
+
+      Array.prototype.forEach.call(card.querySelectorAll('[data-step]'), function(btn){
+        btn.addEventListener('click', function(){
+          step = Number(btn.getAttribute('data-step')) || 1;
+          renderStep();
+        });
+      });
+      const n2=card.querySelector('#migNext2');
+      if(n2) n2.addEventListener('click', function(){ step=2; renderStep(); });
+      const p1=card.querySelector('#migPrev1');
+      if(p1) p1.addEventListener('click', function(){ step=1; renderStep(); });
+      const n3=card.querySelector('#migNext3');
+      if(n3) n3.addEventListener('click', function(){ step=3; renderStep(); });
+      const sk=card.querySelector('#migSkipBtn');
+      if(sk) sk.addEventListener('click', async function(){
+        mask.remove();
+        S.migrationSkipped=true;
+        try{ await sPut('meta',{k:'migrationSkipped',v:true}); }catch(e){}
+        renderWsBar();
+      });
+      const pj=card.querySelector('#migPickJson');
+      if(pj) pj.addEventListener('click', function(){
+        mask.remove();
+        $('#fileImport').click();
+      });
+      const pa=card.querySelector('#migPickAutoBak');
+      if(pa) pa.addEventListener('click', function(){
+        mask.remove();
+        openAutoBackupRestore();
+      });
+      const pt=card.querySelector('#migPickTxt');
+      if(pt) pt.addEventListener('click', async function(){
+        if(!S.books.length){
+          const nm=prompt('先建一本承载 .txt 章节的新书','旧书迁移');
+          if(!nm || !nm.trim()) return;
+          const b={ id:uid('b'), title:nm.trim(), createdAt:Date.now(), updatedAt:Date.now(), chaptersCount:0, words:0, boxCount:0, draftCount:0, shards:[] };
+          const ok=await sPut('books', b);
+          if(!ok) return toast('创建目标书失败');
+          S.books.push(b); S.bookId=b.id; renderShelf();
+        } else if(!S.bookId){
+          S.bookId=S.books[0].id;
+        }
+        mask.remove();
+        await openBook(S.bookId);
+        $('#fileTxt').click();
+      });
+      const vr=card.querySelector('#migRunVerify');
+      if(vr) vr.addEventListener('click', async function(){
+        const vb=card.querySelector('#migVerifyBox');
+        if(vb) vb.textContent='正在核对索引与磁盘章节文件…';
+        try{
+          const exps=S.books.map(function(b){ return { bookId:b.id, title:b.title||'', expectedChapters:Number(b.chaptersCount)||0 }; });
+          const r=await bridgeCall('verifyLibrary', { expectations:exps });
+          if(r && r.ok && !r.mismatchCount){
+            vb.style.color='var(--ok)';
+            vb.innerHTML='<b>核对通过</b>：共 '+S.books.length+' 本书、实存 '+(r.actualChapters||0)+' 章与索引完全一致，零缺章。';
+            S.migrationDone=true; S.migrationSkipped=false;
+            try{ await sPut('meta',{k:'migrationDone',v:true}); await sPut('meta',{k:'migrationSkipped',v:false}); }catch(e){}
+          } else {
+            vb.style.color='var(--danger)';
+            const mm=(r && r.mismatchCount)||0;
+            vb.innerHTML='<b>发现差异</b>：共 '+mm+' 本书索引与磁盘章节数不一致（可尝试刷新或检查日志）。';
+          }
+        }catch(e){
+          if(vb){ vb.style.color='var(--danger)'; vb.textContent='核对失败：'+((e&&e.message)||'桥调用异常'); }
+        }
+      });
+      const dn=card.querySelector('#migDoneBtn');
+      if(dn) dn.addEventListener('click', function(){ mask.remove(); renderWsBar(); });
+    }
+
+    mask.addEventListener('click', function(e){ if(e.target===mask) mask.remove(); });
+    renderStep();
   }
 
   // ---------------- 全屏设置页（v1.3.1 五组：AI / 写作 / 显示 / 数据 / 关于） ----------------
@@ -5085,6 +5209,7 @@
         '<div class="set-row"><label>记忆回滚</label><span style="flex:1;color:var(--sub)">查看最近设定/伏笔/大类版本（不碰正文）</span><button id="setMemHistory" type="button">历史/回滚</button></div>'+
         '<div class="set-row"><label>插图空间</label><span id="setImgQuotaState" style="flex:1;color:var(--sub)">已用 '+imgUsedMb+' / '+imgMaxMb+' MB（'+imgCount+' 张 · 单张上限 '+imgOneMb+' MB）</span><button id="setImgQuotaRefresh" type="button">刷新</button></div>'+
         '<div class="set-row"><label>恢复演练</label><span style="flex:1;color:var(--sub)">只读校验保存箱快照还原能力（不改正式稿）</span><button id="setSnapDrill" type="button">运行演练</button></div>'+
+        '<div class="set-row"><label>旧版迁移</label><span style="flex:1;color:var(--sub)">分步把 v1.x / 网页版 / txt 书稿迁入当前版本</span><button id="setMigWizard" type="button">迁移向导</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">本地调试服务（仅开发者版）</div><div class="set-card" id="setDbgCard">'+
@@ -5098,7 +5223,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.21（20021）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.22（20022）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5565,6 +5690,8 @@
     }
     const setSnapDrillBtn = setBodyEl.querySelector('#setSnapDrill');
     if(setSnapDrillBtn) setSnapDrillBtn.addEventListener('click', function(){ runSnapshotRestoreDrill('', ''); });
+    const setMigWizBtn = setBodyEl.querySelector('#setMigWizard');
+    if(setMigWizBtn) setMigWizBtn.addEventListener('click', function(){ openMigrationGuide(1); });
   }
 
   function openAiSettings(){ openSettingsPage(); }
@@ -10197,7 +10324,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.21', versionCode:20021 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.22', versionCode:20022 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
