@@ -1495,10 +1495,14 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5, rcSkipWarn:false };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5, rcSkipWarn:false, dailyBudget:1, budgetAckYmd:'', aiPausedYmd:'' };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
+    if(raw && typeof raw==='object' && ('dailyBudget' in raw)){
+      if(raw.dailyBudget===null || raw.dailyBudget==='' || Number(raw.dailyBudget)<=0) c.dailyBudget=null;
+      else c.dailyBudget=Number(raw.dailyBudget);
+    }
     return c;
   }
   const THEMES=[
@@ -4681,6 +4685,15 @@
               '<input id="setSumEveryX" type="text" inputmode="numeric" pattern="[0-9]*" style="width:52px;text-align:center">章生成一次（已有摘要跳过）</label>'+
           '</div></div>'+
         '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+        '<div class="set-row"><label>每日花费上限</label>'+
+          '<span style="font-size:12px;color:var(--sub)">¥</span>'+
+          '<input id="setDailyBudget" type="number" min="0" step="0.1" placeholder="不限" style="width:78px">'+
+          '<span id="setBudgetHint" style="font-size:12px;color:var(--sub)">/ 天（清空=不限）</span>'+
+        '</div>'+
+        '<div class="set-row" id="setAiPauseRow"><label>AI 状态</label>'+
+          '<span id="setAiPauseState" style="flex:1;color:'+(isAiPausedToday()?'var(--danger)':'var(--ok)')+'">'+(isAiPausedToday()?'今日已暂停（过 0 点自动恢复）':'正常启用')+'</span>'+
+          '<button id="setAiTogglePause" type="button">'+(isAiPausedToday()?'立即恢复启用':'先停用 AI')+'</button>'+
+        '</div>'+
         '<div class="set-row"><label>范围压缩提醒</label><span id="setRcWarnState" style="flex:1;color:var(--sub);font-size:12.5px">'+(S.cfg&&S.cfg.rcSkipWarn?'已设不再提示':'正常提醒')+'</span><button id="setRestoreRcWarn" type="button">恢复提醒</button></div>'+
         '<div class="set-row" style="gap:8px">'+
           '<button id="setAiSave" class="pri" style="flex:1">保存 AI 设置</button>'+
@@ -4739,7 +4752,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.9（20009）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.10（20010）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4826,6 +4839,50 @@
         saveCfg();
         if(rcWarnStateEl) rcWarnStateEl.textContent = '正常提醒';
         toast('已恢复范围压缩超限提醒');
+      });
+    }
+    const budgetIn = setBodyEl.querySelector('#setDailyBudget');
+    const budgetHint = setBodyEl.querySelector('#setBudgetHint');
+    const pauseBtn = setBodyEl.querySelector('#setAiTogglePause');
+    const pauseStateEl = setBodyEl.querySelector('#setAiPauseState');
+    if(budgetIn){
+      const bv = (S.cfg && S.cfg.dailyBudget!=null && Number(S.cfg.dailyBudget)>0) ? Number(S.cfg.dailyBudget) : '';
+      budgetIn.value = bv === '' ? '' : bv.toFixed(2);
+      budgetIn.addEventListener('change', function(){
+        const raw = String(this.value||'').trim();
+        if(!S.cfg) S.cfg={};
+        if(!raw || Number(raw) <= 0){
+          S.cfg.dailyBudget = null;
+          this.value = '';
+          if(budgetHint) budgetHint.textContent = '不设上限';
+          toast('每日花费上限已取消（不限）');
+        }else{
+          const n = Math.round(Number(raw) * 100) / 100;
+          S.cfg.dailyBudget = n;
+          this.value = n.toFixed(2);
+          if(budgetHint) budgetHint.textContent = '/ 天（清空=不限）';
+          toast('每日花费上限已设为 ¥' + n.toFixed(2));
+        }
+        saveCfg();
+      });
+    }
+    if(pauseBtn){
+      pauseBtn.addEventListener('click', function(){
+        if(!S.cfg) S.cfg={};
+        if(isAiPausedToday()){
+          S.cfg.aiPausedYmd = '';
+          S.cfg.budgetAckYmd = todayYmdUtc8(Date.now());
+          saveCfg();
+          if(pauseStateEl){ pauseStateEl.textContent='正常启用'; pauseStateEl.style.color='var(--ok)'; }
+          pauseBtn.textContent='先停用 AI';
+          toast('AI 已重新启用');
+        }else{
+          S.cfg.aiPausedYmd = todayYmdUtc8(Date.now());
+          saveCfg();
+          if(pauseStateEl){ pauseStateEl.textContent='今日已暂停（过 0 点自动恢复）'; pauseStateEl.style.color='var(--danger)'; }
+          pauseBtn.textContent='立即恢复启用';
+          toast('AI 已暂停（今日停用，0 点自动恢复）');
+        }
       });
     }
     const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
@@ -5401,6 +5458,68 @@
     chatMsgsEl.scrollTop = chatMsgsEl.scrollHeight;
   }
 
+  // ---------------- v2.0.10 B3：每日花费上限（默认 ¥1.00，超限只提醒不硬停） ----------------
+  function isAiPausedToday(){
+    const today = todayYmdUtc8(Date.now());
+    return !!(S.cfg && S.cfg.aiPausedYmd === today);
+  }
+  function openBudgetAlertModal(todayCost, limit){
+    return new Promise(function(resolve){
+      const mask = document.createElement('div'); mask.className='mask'; mask.id='budgetAlertMask';
+      mask.style.cssText='align-items:center;justify-content:center;padding:16px';
+      const card = document.createElement('div'); card.className='modal-card'; card.style.maxWidth='400px'; card.style.width='100%';
+      card.innerHTML =
+        '<h3>每日花费提醒</h3>'+
+        '<p style="line-height:1.6">今日已花 <b>¥'+Number(todayCost||0).toFixed(2)+'</b>，超过每日上限 <b>¥'+Number(limit||1).toFixed(2)+'</b>。</p>'+
+        '<p class="hint">若选「继续用」，今天不再弹出本提醒；若选「AI 先停着」，AI 功能将暂停至今日 24 点（也可到「设置 → AI」手动恢复）。</p>'+
+        '<div class="btns" style="flex-direction:row">'+
+          '<button id="btnBudContinue" class="pri">继续用</button>'+
+          '<button id="btnBudPause">AI 先停着</button>'+
+        '</div>';
+      mask.appendChild(card); document.body.appendChild(mask);
+      let settled = false;
+      function finish(ok){
+        if(settled) return; settled = true;
+        mask.remove(); resolve(ok);
+      }
+      card.addEventListener('click', function(e){ e.stopPropagation(); });
+      mask.addEventListener('click', function(){ finish(false); });
+      card.querySelector('#btnBudContinue').addEventListener('click', function(){
+        if(!S.cfg) S.cfg={};
+        S.cfg.budgetAckYmd = todayYmdUtc8(Date.now());
+        saveCfg();
+        devLog('B3_BUDGET', 'continue cost=' + Number(todayCost||0).toFixed(4), 'I');
+        finish(true);
+      });
+      card.querySelector('#btnBudPause').addEventListener('click', function(){
+        if(!S.cfg) S.cfg={};
+        S.cfg.aiPausedYmd = todayYmdUtc8(Date.now());
+        saveCfg();
+        devLog('B3_BUDGET', 'paused cost=' + Number(todayCost||0).toFixed(4), 'W');
+        toast('AI 已暂停，可随时在「设置 → AI」重新启用');
+        finish(false);
+      });
+    });
+  }
+  async function ensureAiBudgetOk(){
+    const today = todayYmdUtc8(Date.now());
+    if(S.cfg && S.cfg.aiPausedYmd === today){
+      toast('AI 今日已停用，请到「设置 → AI」重新启用');
+      return false;
+    }
+    const lim = (S.cfg && S.cfg.dailyBudget!=null) ? Number(S.cfg.dailyBudget) : 0;
+    if(!(lim > 0)) return true;
+    if(S.cfg && S.cfg.budgetAckYmd === today) return true;
+    try{
+      const led = await bridgeCall('aiLedger', { limit: 1 });
+      const spent = Number(led && led.todayCost) || 0;
+      if(spent >= lim){
+        return await openBudgetAlertModal(spent, lim);
+      }
+    }catch(e){}
+    return true;
+  }
+
   async function sendChatMessage(){
     if(chatState.sending){
       try{ await bridgeCall('aiCancelChat', {}); }catch(e){}
@@ -5408,6 +5527,7 @@
     }
     const text = (chatInputEl ? chatInputEl.value : '').trim();
     if(!text) return;
+    if(!(await ensureAiBudgetOk())) return;
     if(!chatState.cur) chatState.cur = makeNewSessionObj();
     const ses = chatState.cur;
     if(!ses.messages.length && (ses.title === '新对话' || !ses.title)){
@@ -5825,6 +5945,7 @@
     const sentences = splitChapterSentences(text);
     if(!sentences.length){ toast('这章还没有可检查的正文'); return; }
     if(aiState.running){ toast('正在分析中，请稍候'); return; }
+    if(!(await ensureAiBudgetOk())) return;
 
     let aiCfg = null;
     try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
@@ -6151,6 +6272,7 @@
     const sentences = splitChapterSentences(text);
     if(!sentences.length){ toast('这章还没有可检查的正文'); return; }
     if(cfState.running){ toast('正在检查中，请稍候'); return; }
+    if(!(await ensureAiBudgetOk())) return;
     if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
     const items = memItemsOf(S.bookId).slice(0, 50);
     const threads = memThreadsOf(S.bookId).slice(0, 30);
@@ -7330,7 +7452,7 @@
   const _autoSumInFlight = new Set();
   async function autoGenerateChapterSummaryQuiet(chId, reason){
     try{
-      if(X.readonly || !chId || _autoSumInFlight.has(chId)) return false;
+      if(X.readonly || !chId || _autoSumInFlight.has(chId) || isAiPausedToday()) return false;
       if(!mem.loaded){ try{ await memLoad(); }catch(e){ return false; } }
       if(summaryOfChapter(chId)){
         devLog('AUTO_SUM', 'skip exists ch=' + String(chId).slice(0,8), 'I');
@@ -7518,6 +7640,7 @@
     const outEl = card.querySelector('#rcOut');
 
     async function doCompress(pickedChs, fromS, toS, eventsText, maxWords){
+      if(!(await ensureAiBudgetOk())) return;
       btnRun.disabled = true;
       statEl.textContent = '正在加载所选范围章节（' + pickedChs.length + ' 章）…';
       outEl.value = '';
@@ -7656,6 +7779,7 @@
     card.querySelector('#btnSumClose').addEventListener('click',function(){ mask.remove(); });
     btnGen.addEventListener('click', async function(){
       if(!String(body||'').trim()){ toast('这章还是空的，没法生成摘要'); return; }
+      if(!(await ensureAiBudgetOk())) return;
       btnGen.disabled=true;
       const oldTxt=ta.value;
       const reqId='sum_'+Date.now()+'_'+Math.random().toString(36).slice(2,6);
@@ -7988,6 +8112,7 @@
       if(busy) return;
       const q = (promptIn.value||'').trim();
       if(!q){ toast('先输入问题或指令'); return; }
+      if(!(await ensureAiBudgetOk())) return;
       busy = true;
       sendBtn.disabled = true;
       sendBtn.textContent = '生成中…';
@@ -8117,6 +8242,7 @@
   async function openAiExtractItems(chId){
     const c = S.chapters[chId];
     if(!c){ toast('先打开一章再抽取'); return; }
+    if(!(await ensureAiBudgetOk())) return;
     if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
     const b = S.books.filter(function(x){ return x && x.id === (c.bookId || S.bookId); })[0];
     if(!b){ toast('找不到所属书籍'); return; }
@@ -9171,7 +9297,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.9', versionCode:20009 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.10', versionCode:20010 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
