@@ -671,17 +671,72 @@
     if(h>0){ _blankHKey=key; _blankHVal=h; }
     return h>0?h:(S.cfg.fs*S.cfg.lh);
   }
-  function imgBlockAt(lines,i){
-    const id=imgIdOfLine(lines[i].text);
+  // v1.4.18 H2：imgBlockAt 的结果缓存。
+  // 原来每次转屏、每次光标事件都会把整章的图片块从头扫一遍（日志里 20 秒内重复 30+ 次同参数调用）。
+  // 现在的做法：
+  // · 文本版本签名 = 长度 + 全文 hash。文本一改（长度或 hash 变了）整份缓存立刻作废，绝不会返回过期位置；
+  // · 签名带记忆化：文本没变时直接复用上次的签名（字符串比较比逐字符 hash 便宜几十倍）；
+  // · 一版文本只扫一遍：把「哪些行是图片行、图片块吃到第几行」算成两张表，之后每次调用都是 O(1) 取值；
+  // · 缓存条目上限 200 个图片块，超过就不缓存（直接走老算法），内存有界；
+  // · 不缓存 lines 数组本身（只存两个定长表，不复制正文）。
+  // 返回值与改前完全一致（id/start/last 三个字段、含义不变）。
+  var _imgBlockSig='';
+  var _imgBlockIds=[];        // 行号 -> 图片 id（空串 = 这一行不是图片行）
+  var _imgBlockLast=null;     // 行号 -> 这个图片块吃掉的最后一行
+  var _imgBlockNoCache=false; // 图片块超上限时置真，走老算法
+  var _imgSigText=null, _imgSigVal='';
+  var _imgBlockStats={ calls:0, hits:0, rebuilds:0 };
+  const IMG_BLOCK_CACHE_MAX=200;
+  function imgTextSig(text){
+    if(typeof text!=='string') return '';
+    if(text===_imgSigText) return _imgSigVal;
+    let h=0;
+    for(let i=0;i<text.length;i++) h=(h*31+text.charCodeAt(i))|0;
+    const sig=text.length+'#'+h;
+    _imgSigText=text; _imgSigVal=sig;
+    return sig;
+  }
+  function imgBlockAt(lines,i,sig){
+    const useSig=(typeof sig==='string' && sig!=='');
+    if(!useSig || _imgBlockNoCache){
+      // 没有文本签名的少数调用点：退回改前的算法，行为完全一致
+      const id0=imgIdOfLine(lines[i].text);
+      if(!id0) return null;
+      let j0=i;
+      while(j0+1<lines.length && lines[j0+1].text==='' && (j0-i)<IMG_BLOCK_MAX_FILL) j0++;
+      if(j0>i && j0===lines.length-1) j0--;
+      return { id:id0, start:i, last:j0 };
+    }
+    if(sig!==_imgBlockSig){
+      // 文本版本变了：整份作废，按新文本重算一遍图片行位置表
+      _imgBlockSig=sig;
+      const n=lines.length;
+      const ids=new Array(n), last=new Int32Array(n);
+      let blocks=0;
+      for(let k=0;k<n;k++){
+        const id=imgIdOfLine(lines[k].text);
+        if(id){
+          blocks++;
+          ids[k]=id;
+          let j=k;
+          while(j+1<n && lines[j+1].text==='' && (j-k)<IMG_BLOCK_MAX_FILL) j++;
+          // v1.4.0 F2：图片正下方必须有一行能落光标的真行。
+          // · 空行后面还有正文 → 正文行本身就是可编辑区，盒子照吃满这串空行，图片高度与打字前完全一致（不跳）；
+          // · 这串空行一路顶到文末（后面没有字了）→ 最后一行不并进盒子，它就是图片下方那行可编辑空行。
+          // 两种情形「盒子 + 剩余行」的总高度都等于输入框的行数，所以下面的文字一行都不会移。
+          if(j>k && j===n-1) j--;
+          last[k]=j;
+        } else last[k]=-1;
+      }
+      _imgBlockIds=ids; _imgBlockLast=last;
+      _imgBlockNoCache=(blocks>IMG_BLOCK_CACHE_MAX);
+      _imgBlockStats.rebuilds++;
+    }
+    _imgBlockStats.calls++;
+    const id=_imgBlockIds[i];
     if(!id) return null;
-    let j=i;
-    while(j+1<lines.length && lines[j+1].text==='' && (j-i)<IMG_BLOCK_MAX_FILL) j++;
-    // v1.4.0 F2：图片正下方必须有一行能落光标的真行。
-    // · 空行后面还有正文 → 正文行本身就是可编辑区，盒子照吃满这串空行，图片高度与打字前完全一致（不跳）；
-    // · 这串空行一路顶到文末（后面没有字了）→ 最后一行不并进盒子，它就是图片下方那行可编辑空行。
-    // 两种情形「盒子 + 剩余行」的总高度都等于输入框的行数，所以下面的文字一行都不会移。
-    if(j>i && j===lines.length-1) j--;
-    return { id:id, start:i, last:j };
+    _imgBlockStats.hits++;
+    return { id:id, start:i, last:_imgBlockLast[i] };
   }
   function imgBlockHtml(id,h){
     return '<div class="ed-img" data-img="'+esc(id)+'" style="height:'+Math.max(1,h).toFixed(3)+'px">'+
@@ -780,8 +835,10 @@
 
   function mirrorRenderFull(lines,ranges,text){
     let html='';
+    // v1.4.18 H2：本轮正文签名算一次，整轮渲染共用
+    const sig=imgTextSig(text);
     for(let i=0;i<lines.length;i++){
-      const blk=imgBlockAt(lines,i);
+      const blk=imgBlockAt(lines,i,sig);
       if(blk){
         const h=imgBlockH(lines[i].text, blk.last-blk.start);
         html+=imgBlockHtml(blk.id,h);
@@ -844,9 +901,10 @@
     let html='';
     if(a>0) html+='<div class="ed-sp" style="height:'+tops[a].toFixed(3)+'px"></div>';
     let lastI=a;
+    const sig=imgTextSig(text);
     for(let i=a;i<=b;i++){
       lastI=i;
-      const blk=imgBlockAt(lines,i);
+      const blk=imgBlockAt(lines,i,sig);
       if(blk){
         let h=0;
         for(let k=blk.start;k<=blk.last;k++) h+=hs[k];
@@ -914,6 +972,7 @@
   function mirrorReset(){
     mirrorState.widthKey=''; mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[]; mirrorState.totalH=0;
     _fullMetrics=null; _blankHKey=''; _imgHCache={};
+    _imgBlockSig=''; _imgBlockIds=[]; _imgBlockLast=null; _imgBlockNoCache=false; _imgSigText=null; _imgSigVal='';
     mirrorSchedule();
     mirrorSyncScroll();
   }
@@ -1905,9 +1964,10 @@
       if(!segs.length) return 0;
       // 全量渲染：每行一个 .ed-p，图片块把连续几行合成了一个盒子（没有 .ed-p），换算索引时跳过它吃掉的行
       const lines=mirrorSplitLines(text);
+      const sig=imgTextSig(text);
       let seg=-1, count=-1;
       for(let i=0;i<lines.length;i++){
-        const blk=imgBlockAt(lines,i);
+        const blk=imgBlockAt(lines,i,sig);
         if(blk){ if(i>=li) break; i=blk.last; continue; }
         count++;
         if(i>=li){ seg=count; break; }
@@ -2403,8 +2463,9 @@
     let pos=Math.max(0, Math.min(v.length, ed.selectionStart|0));
     // v1.4.13 G1：若光标正好停在已有插图标记行或它的占位空行里，先把落点顺延到该插图块末尾，绝不把旧图的占位拆断，也不会把新图嵌进标记行
     const curLines=mirrorSplitLines(v);
+    const sig=imgTextSig(v);
     for(let li=0;li<curLines.length;li++){
-      const cblk=imgBlockAt(curLines, li);
+      const cblk=imgBlockAt(curLines, li, sig);
       if(!cblk) continue;
       const bStart=curLines[cblk.start].start;
       const bEnd=curLines[cblk.last].end;
@@ -4392,7 +4453,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.17（10417）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.18（10418）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
