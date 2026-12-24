@@ -81,6 +81,12 @@ public final class WriterAiService {
     /** 多轮自检追加要求的默认抬头。 */
     public static final String DEFAULT_CHECK_EXTRA = "上面已经报过下面这些位置，只报没提过的新问题：";
     public static final int DEFAULT_MAX_ISSUES = 20;
+    public static final int MAX_CONFLICT_ITEMS = 50;
+    public static final int MAX_CONFLICT_THREADS = 30;
+    public static final String CONFLICT_SYSTEM_PROMPT =
+            "你是长篇小说设定一致性检查助手。只读分析正文与设定条目/伏笔之间是否存在矛盾。\n" +
+            "只输出 JSON：{\"conflicts\":[{\"itemId\":\"设定id\",\"name\":\"设定名\",\"quote\":\"正文原句\",\"chapterId\":\"章id\",\"p\":段号,\"s\":句号,\"kind\":\"冲突类型\",\"note\":\"一句话说明\"}]}\n" +
+            "规则：1）没有冲突就输出 {\"conflicts\":[]}；2）quote 必须是正文里能原样搜到的句子片段；3）p/s 严格对应正文给出的 段号-句号；4）宁少勿多，绝不修改或重写正文；不要解释、不要 markdown。";
     public static final int CONNECT_TIMEOUT_MS = 15000;
     public static final int MODELS_TIMEOUT_MS = 10000;
     public static final int MAX_SEEN_CHAPTERS = 20;
@@ -721,6 +727,304 @@ public final class WriterAiService {
                     chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
             return buildFailureResult("offline", 0, msg, usage, true);
         }
+    }
+
+    /** v2.0.3 A1：设定一致性检查（只读分析，不改正文、不改设定）。 */
+    public JSONObject aiCheckConflicts(JSONObject payload, StreamCallback callback) {
+        long t0 = System.currentTimeMillis();
+        String reqId = payload != null ? payload.optString("reqId", "") : "";
+        String chapterId = payload != null ? payload.optString("chapterId", "") : "";
+        AiCfg cfg = applyDevOverride(toAiCfg(readCfgObject(), null),
+                payload != null ? payload.optJSONObject("dev") : null);
+
+        JSONArray sentences = payload != null ? payload.optJSONArray("sentences") : null;
+        String rawText = payload != null ? payload.optString("text", "") : "";
+        JSONArray itemsArr = payload != null ? payload.optJSONArray("items") : null;
+        JSONArray threadsArr = payload != null ? payload.optJSONArray("threads") : null;
+
+        Set<String> validKeys = new HashSet<>();
+        Set<String> validItemIds = new HashSet<>();
+        int maxChars = Math.max(500, cfg.readChapterMaxChars);
+        String userPrompt = buildConflictUserPrompt(
+                chapterId,
+                payload != null ? payload.optString("chapterTitle", "") : "",
+                itemsArr,
+                threadsArr,
+                sentences,
+                rawText,
+                maxChars,
+                validKeys,
+                validItemIds
+        );
+        int promptChars = CONFLICT_SYSTEM_PROMPT.length() + userPrompt.length();
+
+        String key = readKey();
+        if (key.isEmpty()) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_NO_KEY",
+                    "一致性检查未配置 key，已阻止网络请求 chapterId=" + chapterId);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            return buildConflictFailure("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildConflictFailure("offline", 0, "接口地址（Base URL）未填写，请到「设置 → AI」检查", usage, false);
+        }
+        if (cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            return buildConflictFailure("rejected", 400, "未指定模型名，请先到「设置 → AI」选择或输入模型", usage, false);
+        }
+
+        String replyText = "";
+        try {
+            replyText = providerFor(cfg).chatStream(
+                    cfg, key, CONFLICT_SYSTEM_PROMPT, userPrompt, cfg.maxTokens, true, callback, reqId);
+            int replyChars = replyText.length();
+            long elapsedMs = System.currentTimeMillis() - t0;
+
+            JSONArray conflicts = parseAndNormalizeConflicts(
+                    replyText, validKeys, validItemIds, chapterId, rawText, cfg.maxIssues);
+            if (conflicts == null) {
+                writeLastFail(cfg.provider, 200, reqId, elapsedMs, "bad-format", "模型返回格式不对", replyText);
+                JSONObject usage = buildAndAppendLedger(
+                        chapterId, cfg.model, promptChars, replyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "bad-format");
+                return buildConflictFailure("bad-format", 200, "模型返回格式不对", usage, true);
+            }
+
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyChars, cfg.inPricePer1k, cfg.outPricePer1k, true, null);
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("conflicts", conflicts);
+            ok.put("usage", usage);
+            ok.put("error", JSONObject.NULL);
+            return ok;
+        } catch (ProviderException pe) {
+            long elapsedMs = System.currentTimeMillis() - t0;
+            writeLastFail(cfg.provider, pe.status, reqId, elapsedMs, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            return buildConflictFailure(pe.errKind, pe.status, pe.getMessage(), usage, true);
+        } catch (SocketTimeoutException te) {
+            long elapsedMs = System.currentTimeMillis() - t0;
+            String msg = "网络请求超时（offline），请检查网络或调大超时秒数";
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, String.valueOf(te.getMessage()));
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildConflictFailure("offline", 0, msg, usage, true);
+        } catch (IOException ioe) {
+            long elapsedMs = System.currentTimeMillis() - t0;
+            String errM = ioe.getMessage() == null ? ioe.getClass().getSimpleName() : ioe.getMessage();
+            String msg = "网络连接异常或域名不可达（offline）：" + errM;
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, errM);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildConflictFailure("offline", 0, msg, usage, true);
+        } catch (Exception e) {
+            long elapsedMs = System.currentTimeMillis() - t0;
+            AtomicFileOps.writeCrashLog(logRootDir, e);
+            String errM = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String msg = "请求异常（offline）：" + errM;
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, errM);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildConflictFailure("offline", 0, msg, usage, true);
+        }
+    }
+
+    private static JSONObject buildConflictFailure(
+            String errKind, int status, String error, JSONObject usage, boolean hasFailDetail
+    ) {
+        JSONObject out = buildFailureResult(errKind, status, error, usage, hasFailDetail);
+        try {
+            out.put("conflicts", new JSONArray());
+        } catch (JSONException ignored) {
+        }
+        return out;
+    }
+
+    static String buildConflictUserPrompt(
+            String chapterId,
+            String chapterTitle,
+            JSONArray itemsArr,
+            JSONArray threadsArr,
+            JSONArray sentences,
+            String rawText,
+            int maxBodyChars,
+            Set<String> validKeysOut,
+            Set<String> validItemIdsOut
+    ) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("【设定条目（最多 ").append(MAX_CONFLICT_ITEMS).append(" 条）】\n");
+        int itemCount = 0;
+        if (itemsArr != null) {
+            for (int i = 0; i < itemsArr.length() && itemCount < MAX_CONFLICT_ITEMS; i++) {
+                JSONObject it = itemsArr.optJSONObject(i);
+                if (it == null || it.optLong("deletedAt", 0L) > 0) continue;
+                String id = it.optString("id", "").trim();
+                String name = it.optString("name", "").trim();
+                if (name.isEmpty()) continue;
+                String cat = it.optString("category", "setting").trim();
+                String desc = it.optString("desc", "").replace('\n', ' ').trim();
+                if (desc.length() > 160) desc = desc.substring(0, 160) + "…";
+                if (!id.isEmpty()) validItemIdsOut.add(id);
+                sb.append("- id=").append(id.isEmpty() ? ("item_" + i) : id)
+                        .append(" | 类别=").append(cat)
+                        .append(" | 名称=").append(name);
+                if (!desc.isEmpty()) sb.append(" | 设定=").append(desc);
+                sb.append('\n');
+                itemCount++;
+            }
+        }
+        if (itemCount == 0) sb.append("(无设定条目)\n");
+
+        int thCount = 0;
+        if (threadsArr != null && threadsArr.length() > 0) {
+            sb.append("\n【伏笔（最多 ").append(MAX_CONFLICT_THREADS).append(" 条）】\n");
+            for (int i = 0; i < threadsArr.length() && thCount < MAX_CONFLICT_THREADS; i++) {
+                JSONObject th = threadsArr.optJSONObject(i);
+                if (th == null || th.optLong("deletedAt", 0L) > 0) continue;
+                String tid = th.optString("id", "").trim();
+                String txt = th.optString("text", "").replace('\n', ' ').trim();
+                if (txt.isEmpty()) continue;
+                if (txt.length() > 120) txt = txt.substring(0, 120) + "…";
+                if (!tid.isEmpty()) validItemIdsOut.add(tid);
+                boolean resolved = th.optBoolean("resolved", false);
+                sb.append("- id=").append(tid.isEmpty() ? ("thd_" + i) : tid)
+                        .append(" | 状态=").append(resolved ? "已回收" : "未回收")
+                        .append(" | 内容=").append(txt).append('\n');
+                thCount++;
+            }
+        }
+
+        sb.append("\n【待检查章节】chapterId=").append(chapterId == null ? "" : chapterId)
+                .append(" 标题=").append(chapterTitle == null ? "" : chapterTitle).append('\n');
+
+        int usedChars = 0;
+        int cap = Math.max(500, maxBodyChars);
+        if (sentences != null && sentences.length() > 0) {
+            for (int i = 0; i < sentences.length(); i++) {
+                JSONObject sObj = sentences.optJSONObject(i);
+                if (sObj == null) continue;
+                int p = sObj.optInt("p", -1);
+                int s = sObj.optInt("s", -1);
+                String t = sObj.optString("text", "").trim();
+                if (p < 0 || s < 0 || t.isEmpty()) continue;
+                if (usedChars + t.length() > cap) {
+                    if (usedChars == 0) {
+                        String cut = t.substring(0, Math.min(t.length(), cap));
+                        validKeysOut.add(p + "-" + s);
+                        sb.append(p).append('-').append(s).append('\t').append(cut).append('\n');
+                    }
+                    sb.append("…(正文超长，已截断)\n");
+                    break;
+                }
+                validKeysOut.add(p + "-" + s);
+                sb.append(p).append('-').append(s).append('\t').append(t).append('\n');
+                usedChars += t.length();
+            }
+        } else if (rawText != null && !rawText.isEmpty()) {
+            String[] lines = rawText.replace("\r\n", "\n").split("\n");
+            int p = 0;
+            for (String line : lines) {
+                String t = line.trim();
+                if (t.isEmpty()) continue;
+                if (usedChars + t.length() > cap) {
+                    sb.append("…(正文超长，已截断)\n");
+                    break;
+                }
+                validKeysOut.add(p + "-0");
+                sb.append(p).append("-0\t").append(t).append('\n');
+                usedChars += t.length();
+                p++;
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    static JSONArray parseAndNormalizeConflicts(
+            String replyText,
+            Set<String> validKeys,
+            Set<String> validItemIds,
+            String defaultChapterId,
+            String bodyText,
+            int maxIssues
+    ) {
+        if (replyText == null) return null;
+        String trimmed = replyText.trim();
+        if (trimmed.isEmpty()) return null;
+
+        if (trimmed.startsWith("```")) {
+            int firstNl = trimmed.indexOf('\n');
+            if (firstNl > 0) trimmed = trimmed.substring(firstNl + 1);
+            if (trimmed.endsWith("```")) trimmed = trimmed.substring(0, trimmed.length() - 3);
+            trimmed = trimmed.trim();
+        }
+
+        JSONObject root;
+        try {
+            root = new JSONObject(trimmed);
+        } catch (Exception e) {
+            int l = trimmed.indexOf('{');
+            int r = trimmed.lastIndexOf('}');
+            if (l < 0 || r <= l) return null;
+            try {
+                root = new JSONObject(trimmed.substring(l, r + 1));
+            } catch (Exception e2) {
+                return null;
+            }
+        }
+
+        JSONArray rawArr = root.optJSONArray("conflicts");
+        if (rawArr == null) rawArr = root.optJSONArray("issues");
+        if (rawArr == null) return null;
+
+        int cap = Math.max(1, Math.min(50, maxIssues));
+        JSONArray clean = new JSONArray();
+        Set<String> dedup = new HashSet<>();
+        for (int i = 0; i < rawArr.length() && clean.length() < cap; i++) {
+            JSONObject it = rawArr.optJSONObject(i);
+            if (it == null) continue;
+            int p = it.optInt("p", -1);
+            int s = it.optInt("s", -1);
+            String quote = it.optString("quote", "").trim();
+            if (quote.length() > 160) quote = quote.substring(0, 160);
+            String posKey = p + "-" + s;
+            boolean posOk = (p >= 0 && s >= 0)
+                    && (validKeys == null || validKeys.isEmpty() || validKeys.contains(posKey));
+            boolean quoteOk = !quote.isEmpty() && bodyText != null && bodyText.contains(quote);
+            if (!posOk && !quoteOk) continue;
+
+            String itemId = it.optString("itemId", "").trim();
+            String name = it.optString("name", "").trim();
+            String kind = it.optString("kind", "设定冲突").trim();
+            if (kind.isEmpty()) kind = "设定冲突";
+            String note = it.optString("note", it.optString("reason", "")).trim();
+            if (note.isEmpty()) note = kind;
+            String chId = it.optString("chapterId", defaultChapterId == null ? "" : defaultChapterId).trim();
+            if (chId.isEmpty() && defaultChapterId != null) chId = defaultChapterId;
+
+            String dk = itemId + "|" + p + "|" + s + "|" + quote;
+            if (dedup.contains(dk)) continue;
+            dedup.add(dk);
+
+            JSONObject norm = new JSONObject();
+            try {
+                norm.put("itemId", itemId);
+                norm.put("name", name.isEmpty() ? "相关设定" : name);
+                norm.put("quote", quote);
+                norm.put("chapterId", chId);
+                norm.put("p", Math.max(0, p));
+                norm.put("s", Math.max(0, s));
+                norm.put("kind", kind);
+                norm.put("note", note);
+                clean.put(norm);
+            } catch (JSONException ignored) {
+            }
+        }
+        return clean;
     }
 
     private void writeLastFail(

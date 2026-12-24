@@ -918,7 +918,7 @@ public final class MainActivity extends Activity {
                 return;
             }
 
-            if ("aiCheck".equals(op)) {
+            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op)) {
                 aiNetExecutor.execute(() -> {
                     String aiReqId = String.valueOf(reqId);
                     try {
@@ -931,7 +931,9 @@ public final class MainActivity extends Activity {
                             p.put("reqId", aiReqId);
                         }
                         final String cbReqId = aiReqId;
-                        JSONObject res = aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
+                        JSONObject res = "aiCheckConflicts".equals(op)
+                                ? aiService.aiCheckConflicts(p, (id, delta) -> sendAiChunk(id, delta))
+                                : aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
                         sendAiDone(cbReqId, res);
                         sendJsResult(reqId, true, res);
                     } catch (Throwable t) {
@@ -942,6 +944,7 @@ public final class MainActivity extends Activity {
                             err.put("errKind", "offline");
                             err.put("error", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
                             err.put("issues", new JSONArray());
+                            err.put("conflicts", new JSONArray());
                         } catch (Exception ignored) {
                         }
                         sendAiDone(aiReqId, err);

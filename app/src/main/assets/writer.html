@@ -445,6 +445,7 @@
     <div id="statFloat" aria-hidden="true">0 字</div>
   </main>
   <div class="ai-drawer" id="aiDrawer"></div>
+  <div class="ai-drawer" id="cfDrawer"></div>
 </div>
 
 <div id="v-chat" class="view">
@@ -589,7 +590,7 @@
   const thdMaskEl=$('#thdMask'), thdBodyEl=$('#thdBody'), thdTitleEl=$('#thdTitle'), btnThdAddEl=$('#btnThdAdd');
   const thdNewMaskEl=$('#thdNewMask');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat'), statFloatEl=$('#statFloat');
-  const edWrapEl=$('#edWrap'), edMirrorEl=$('#edMirror');
+  const edWrapEl=$('#edWrap'), edMirrorEl=$('#edMirror'), cfDrawerEl=$('#cfDrawer');
 
   // ---------------- 编辑器镜像层（textarea 负责输入，镜像层负责显示） ----------------
   // 硬约束：红字只存在于 #edMirror 的 <span class="hl"> 里，#ed.value 永远是纯正文，
@@ -618,6 +619,11 @@
     try{
       const w=selectedWordRange();
       if(w && w.end>w.start) raw.push({start:w.start,end:w.end,w:!!w.w});
+    }catch(e){}
+    // v2.0.3 A1：一致性检查选中的冲突句（复用镜像层高亮，绝不改 ed.value）
+    try{
+      const cw=cfSelectedRange();
+      if(cw && cw.end>cw.start) raw.push({start:cw.start,end:cw.end,w:false});
     }catch(e){}
     const extra=(mirrorState&&Array.isArray(mirrorState.extra))?mirrorState.extra:[];
     for(let i=0;i<extra.length;i++){
@@ -2096,6 +2102,7 @@
     if(staticMaskShown(thdMaskEl)) return true;
     if(dynamicMasksShown().length) return true;
     if(aiState && aiState.open) return true;
+    if(typeof cfState!=='undefined' && cfState && cfState.open) return true;
     return currentView() !== 'shelf';
   };
   window.__writerGoBack = function(){
@@ -2107,6 +2114,7 @@
     const dynMasks = dynamicMasksShown();
     if(dynMasks.length){ dynMasks[dynMasks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
+    if(typeof cfState!=='undefined' && cfState && cfState.open){ closeCfDrawer(); return true; }
     const cur = currentView();
     if(cur==='item'){ backFromItem(); return true; }
     if(cur==='mem'){ show(vShelf); return true; }
@@ -3139,6 +3147,7 @@
       { label:'导出整本 Word（.docx）', fn:function(){ exportDocxBook(b); }},
       { label:'导出整本 JSON', fn:function(){ exportBookJSON(b); }},
       { label:'导出这本书的设定与伏笔', fn:function(){ exportBookMemory(b); }},
+      { label:'AI 检查设定冲突', fn:function(){ openBookConflictCheck(b); }},
       { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
       { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
       { label:'删除这本书（移入回收站）', danger:true, fn:async function(){
@@ -4625,7 +4634,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.2（20002）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.3（20003）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5764,6 +5773,263 @@
     }
   }
 
+  // ---------------- v2.0.3 A1：一致性检查（设定冲突检测，只读不改） ----------------
+  const cfState = {
+    open:false, running:false, chId:null, bookId:null,
+    text:'', sentences:[], conflicts:[], selectedIdx:-1,
+    streamChars:0, error:null, errKind:null, jumpTimer:0
+  };
+
+  function memItemsOf(bookId){
+    return (mem.items || []).filter(function(it){
+      return it && !it.deletedAt && it.bookId === bookId;
+    });
+  }
+
+  function locateConflictSpan(cf){
+    if(!cf) return null;
+    const cur = ed.value || '';
+    const q = String(cf.quote || '').trim();
+    const sent = (cfState.sentences || []).filter(function(x){ return x.p === cf.p && x.s === cf.s; })[0];
+    if(sent){
+      const spStart = (sent.end <= cur.length && cur.slice(sent.start, sent.end) === sent.text)
+        ? sent.start
+        : (sent.text ? cur.indexOf(sent.text) : -1);
+      if(spStart >= 0){
+        const spEnd = Math.min(cur.length, spStart + sent.text.length);
+        if(q){
+          const qAt = cur.slice(spStart, spEnd).indexOf(q);
+          if(qAt >= 0) return { start:spStart + qAt, end:spStart + qAt + q.length };
+        }
+        return { start:spStart, end:spEnd };
+      }
+    }
+    if(q){
+      const idx = cur.indexOf(q);
+      if(idx >= 0) return { start:idx, end:idx + q.length };
+    }
+    return null;
+  }
+
+  function cfSelectedRange(){
+    try{
+      if(!cfState || !cfState.open) return null;
+      if(cfState.selectedIdx < 0 || cfState.selectedIdx >= cfState.conflicts.length) return null;
+      return locateConflictSpan(cfState.conflicts[cfState.selectedIdx]);
+    }catch(e){ return null; }
+  }
+
+  function closeCfDrawer(){
+    cfState.open = false;
+    cfState.running = false;
+    if(cfState.jumpTimer){ clearTimeout(cfState.jumpTimer); cfState.jumpTimer = 0; }
+    if(cfDrawerEl) cfDrawerEl.classList.remove('on');
+    mirrorSetPadBottom(0);
+    mirrorSchedule();
+  }
+
+  function syncCfSelectionUi(){
+    if(!cfDrawerEl) return;
+    Array.prototype.forEach.call(cfDrawerEl.querySelectorAll('.ai-item'), function(el){
+      const n = parseInt(el.dataset.idx, 10);
+      el.classList.toggle('on', n === cfState.selectedIdx);
+    });
+    const cur = (cfState.selectedIdx >= 0 && cfState.selectedIdx < cfState.conflicts.length)
+      ? cfState.conflicts[cfState.selectedIdx] : null;
+    const det = cfDrawerEl.querySelector('.ai-detail');
+    if(det && cur){
+      det.innerHTML = '<b>' + esc(cur.name || '相关设定') + '</b> · ' + esc(cur.kind || '设定冲突') +
+        (cur.quote ? ('　原句：「' + esc(cur.quote) + '」') : '');
+    }
+  }
+
+  function selectCfItem(idx){
+    if(idx < 0 || idx >= cfState.conflicts.length) return;
+    cfState.selectedIdx = idx;
+    const cf = cfState.conflicts[idx];
+    const span = locateConflictSpan(cf);
+    if(span){
+      try{
+        ed.focus();
+        ed.setSelectionRange(span.start, span.start);
+        const extra = (cfDrawerEl ? cfDrawerEl.offsetHeight : 220) + 18;
+        scrollEditorToOffset(span.start, extra);
+        if(cfState.jumpTimer) clearTimeout(cfState.jumpTimer);
+        cfState.jumpTimer = setTimeout(function(){
+          cfState.jumpTimer = 0;
+          if(cfState.open && cfState.selectedIdx === idx && S.chId === cfState.chId){
+            scrollEditorToOffset(span.start, (cfDrawerEl ? cfDrawerEl.offsetHeight : 220) + 18);
+          }
+        }, 280);
+      }catch(e){}
+    }
+    mirrorSchedule();
+    syncCfSelectionUi();   // 只改选中态，不动 .ai-list 的 scrollTop
+  }
+
+  function renderCfDrawer(){
+    if(!cfDrawerEl) return;
+    if(!cfState.open){ cfDrawerEl.classList.remove('on'); return; }
+    cfDrawerEl.classList.add('on');
+    const prevScroll = (function(){
+      try{ const l = cfDrawerEl.querySelector('.ai-list'); return l ? (l.scrollTop || 0) : 0; }catch(e){ return 0; }
+    })();
+    const title = cfState.running
+      ? 'AI 检查设定冲突（分析中…）'
+      : ('设定冲突检查（' + cfState.conflicts.length + ' 条）');
+    let statusHtml = '';
+    if(cfState.running){
+      statusHtml = '<div class="ai-status">正在流式比对设定与正文（已收 ' + cfState.streamChars + ' 字）…</div>';
+    } else if(cfState.error){
+      statusHtml = '<div class="ai-status err"><span>检查失败：' + esc(cfState.errKind || 'err') + ' · ' + esc(cfState.error) + '</span>' +
+        '<button id="btnCfRetry">重试</button>' +
+        (cfState.errKind === 'no-key' ? '<button id="btnCfGoCfg">去配置 AI</button>' : '') +
+        '</div>';
+    } else if(!cfState.conflicts.length){
+      statusHtml = '<div class="ai-status">没发现冲突（正文与设定均未改动）。</div>';
+    } else {
+      statusHtml = '<div class="ai-status">点一条 → 正文跳到对应句（列表不滚）；AI 不会修改正文或设定。</div>';
+    }
+    const listHtml = cfState.conflicts.map(function(it, i){
+      const on = i === cfState.selectedIdx ? ' on' : '';
+      const pNo = Math.floor(Number(it.p) || 0) + 1;
+      const sNo = Math.floor(Number(it.s) || 0) + 1;
+      const q = String(it.quote || '').trim();
+      return '<div class="ai-item' + on + '" data-idx="' + i + '">' +
+        '<div>第 ' + pNo + ' 段第 ' + sNo + ' 句 · <b>' + esc(it.name || '设定') + '</b> · ' + esc(it.kind || '冲突') + ' · ' + esc(it.note || '') + '</div>' +
+        (q ? ('<div class="ai-q">「' + esc(q.slice(0, 24)) + '」</div>') : '') +
+      '</div>';
+    }).join('');
+    const cur = (cfState.selectedIdx >= 0 && cfState.selectedIdx < cfState.conflicts.length)
+      ? cfState.conflicts[cfState.selectedIdx] : null;
+    const detHtml = cur
+      ? ('<div class="ai-detail"><b>' + esc(cur.name || '相关设定') + '</b> · ' + esc(cur.kind || '设定冲突') +
+          (cur.quote ? ('　原句：「' + esc(cur.quote) + '」') : '') + '</div>')
+      : '';
+    cfDrawerEl.innerHTML =
+      '<div class="ai-head">' +
+        '<span class="ai-title">' + esc(title) + '</span>' +
+        '<button id="btnCfRerun">重查</button>' +
+        '<button id="btnCfClose">收起</button>' +
+      '</div>' +
+      statusHtml +
+      (listHtml ? '<div class="ai-list">' + listHtml + '</div>' : '') +
+      detHtml;
+    try{
+      const l = cfDrawerEl.querySelector('.ai-list');
+      if(l && prevScroll > 0) l.scrollTop = prevScroll;
+    }catch(e){}
+    mirrorSetPadBottom((cfDrawerEl.offsetHeight || 220) + 24);
+    mirrorSchedule();
+
+    const bClose = cfDrawerEl.querySelector('#btnCfClose');
+    if(bClose) bClose.addEventListener('click', closeCfDrawer);
+    const bRerun = cfDrawerEl.querySelector('#btnCfRerun');
+    if(bRerun) bRerun.addEventListener('click', function(){ openAiConflictCheck(); });
+    const bRetry = cfDrawerEl.querySelector('#btnCfRetry');
+    if(bRetry) bRetry.addEventListener('click', function(){ openAiConflictCheck(); });
+    const bCfg = cfDrawerEl.querySelector('#btnCfGoCfg');
+    if(bCfg) bCfg.addEventListener('click', function(){ openSettingsPage(); });
+    Array.prototype.forEach.call(cfDrawerEl.querySelectorAll('.ai-item'), function(el){
+      el.addEventListener('click', function(){ selectCfItem(parseInt(el.dataset.idx, 10)); });
+    });
+  }
+
+  async function openBookConflictCheck(b){
+    if(!b) return;
+    await ensureAllBookShards(b.id);
+    const chs = chaptersOf(b.id);
+    if(!chs.length){ toast('这本书还没有章节'); return; }
+    if(chs.length === 1){
+      await openChapter(chs[0].id);
+      openAiConflictCheck();
+      return;
+    }
+    const acts = chs.slice(-20).reverse().map(function(ch){
+      return { label:(ch.title || '未命名'), fn:async function(){
+        await openChapter(ch.id);
+        openAiConflictCheck();
+      }};
+    });
+    sheet('选择要检查冲突的章节（《' + b.title + '》）', acts);
+  }
+
+  async function openAiConflictCheck(){
+    if(!S.chId || !S.bookId){ toast('先打开一章再检查'); return; }
+    const text = (ed && ed.value) || '';
+    const sentences = splitChapterSentences(text);
+    if(!sentences.length){ toast('这章还没有可检查的正文'); return; }
+    if(cfState.running){ toast('正在检查中，请稍候'); return; }
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const items = memItemsOf(S.bookId).slice(0, 50);
+    const threads = memThreadsOf(S.bookId).slice(0, 30);
+    if(!items.length && !threads.length){
+      toast('这本书还没有设定条目或伏笔，先去「记忆」页添加');
+      return;
+    }
+    if(aiState && aiState.open) closeAiDrawer();
+    const ch = S.chapters[S.chId] || {};
+    const bk = S.books.filter(function(b){ return b.id === S.bookId; })[0];
+    cfState.open = true;
+    cfState.running = true;
+    cfState.chId = S.chId;
+    cfState.bookId = S.bookId;
+    cfState.text = text;
+    cfState.sentences = sentences;
+    cfState.conflicts = [];
+    cfState.selectedIdx = -1;
+    cfState.streamChars = 0;
+    cfState.error = null;
+    cfState.errKind = null;
+    renderCfDrawer();
+
+    const reqId = 'cf_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+    _aiStreamState[reqId] = {
+      chunks: 0, done: false,
+      onChunk: function(totalChars){
+        cfState.streamChars = totalChars;
+        const stEl = cfDrawerEl && cfDrawerEl.querySelector('.ai-status');
+        if(stEl && cfState.running){
+          stEl.textContent = '正在流式比对设定与正文（已收 ' + totalChars + ' 字）…';
+        }
+      }
+    };
+    try{
+      devLog('FN', 'aiCheckConflicts in ch=' + String(cfState.chId).slice(0,8) + ' items=' + items.length + ' threads=' + threads.length);
+      const res = await bridgeCall('aiCheckConflicts', {
+        reqId: reqId,
+        bookId: S.bookId,
+        bookTitle: bk ? bk.title : '',
+        chapterId: S.chId,
+        chapterTitle: ch.title || '未命名',
+        text: text,
+        sentences: sentences.map(function(x){ return { p:x.p, s:x.s, text:x.text }; }),
+        items: items.map(function(it){ return { id:it.id, category:it.category, name:it.name, desc:it.desc||'' }; }),
+        threads: threads.map(function(t){ return { id:t.id, text:t.text||'', resolved:!!t.resolved }; }),
+        dev: devCheckPayload()
+      });
+      delete _aiStreamState[reqId];
+      if(!res || !res.ok){
+        cfState.error = (res && res.error) ? res.error : '检查中断（offline）';
+        cfState.errKind = (res && res.errKind) ? res.errKind : 'offline';
+        toast(cfState.error);
+      } else {
+        cfState.conflicts = Array.isArray(res.conflicts) ? res.conflicts : [];
+        if(cfState.conflicts.length) cfState.selectedIdx = 0;
+        else toast('没发现冲突');
+        devLog('FN', 'aiCheckConflicts out conflicts=' + cfState.conflicts.length);
+      }
+    }catch(e){
+      delete _aiStreamState[reqId];
+      cfState.error = (e && e.message) ? e.message : '检查异常（offline）';
+      cfState.errKind = 'offline';
+      toast(cfState.error);
+    }finally{
+      cfState.running = false;
+      renderCfDrawer();
+    }
+  }
+
   // ---------------- 事件 ----------------
   $('#btnNewBook').addEventListener('click',newBook);
   $('#btnToShelf').addEventListener('click',goShelf);
@@ -6114,6 +6380,7 @@
     if(!c) return;
     const acts=[
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
+      { label:'AI 检查设定冲突', fn:function(){ openAiConflictCheck(); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
         if(!S.bookId){ toast('先打开一本书'); return; }
