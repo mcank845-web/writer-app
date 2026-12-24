@@ -177,6 +177,44 @@
   .prov-pills{display:flex;flex-wrap:wrap;gap:6px;flex:1}
   .prov-pill{padding:5px 9px;font-size:12px;border-radius:8px;border:1px solid var(--bd);color:var(--sub);background:transparent}
   .prov-pill.on{border-color:var(--acc);color:var(--fg);background:rgba(166,124,82,.14);font-weight:600}
+  .ai-q{font-size:12px;color:var(--sub);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chat-msgs{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    padding:12px var(--pad-r) 14px var(--pad-l);display:flex;flex-direction:column;gap:12px}
+  .chat-empty{margin:auto;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--fg);font-size:15px}
+  .chat-empty img{width:68px;height:68px;border-radius:16px;box-shadow:0 4px 14px rgba(0,0,0,.14)}
+  .chat-msg{display:flex;flex-direction:column;max-width:86%}
+  .chat-msg.user{align-self:flex-end;align-items:flex-end}
+  .chat-msg.ai{align-self:flex-start;align-items:flex-start}
+  .chat-bubble{padding:10px 13px;font-size:14.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+  .chat-msg.user .chat-bubble{background:var(--acc);color:#fff;border-radius:14px 14px 4px 14px}
+  .chat-msg.ai .chat-bubble{background:var(--bar);color:var(--fg);border:1px solid var(--bd);
+    border-radius:14px 14px 14px 4px;-webkit-user-select:none;user-select:none}
+  .tool-card{background:rgba(0,0,0,.04);border:1px solid var(--bd);border-radius:8px;
+    padding:6px 10px;margin-bottom:6px;font-size:12.5px;color:var(--sub);max-width:100%}
+  .tool-head{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .tool-body{display:none;max-height:220px;overflow-y:auto;white-space:pre-wrap;color:var(--fg);
+    margin-top:6px;padding-top:6px;border-top:1px dashed var(--bd);font-size:12.5px;line-height:1.55}
+  .tool-card.open .tool-body{display:block}
+  .chat-inbar{flex:none;background:var(--bar);border-top:1px solid var(--bd);
+    padding:8px var(--pad-r) 8px var(--pad-l);display:flex;flex-direction:column;gap:8px}
+  #chatInput{width:100%;font-family:inherit;font-size:14.5px;line-height:1.5;padding:8px 10px;
+    border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--fg);
+    resize:none;outline:none;max-height:120px}
+  .chat-inbar-act{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .think-btn{padding:6px 11px;font-size:12.5px;border-radius:16px;border:1px solid var(--bd);color:var(--sub);background:transparent}
+  .think-btn.on{border-color:var(--acc);color:var(--acc);background:rgba(166,124,82,.12);font-weight:600}
+  .side-mask{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:22;display:none}
+  .side-mask.on{display:flex}
+  .side-drawer{width:78%;max-width:340px;height:100%;background:var(--bar);display:flex;flex-direction:column;
+    box-shadow:6px 0 24px rgba(0,0,0,.22);padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+  .side-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd)}
+  .side-list{flex:1;overflow-y:auto}
+  .side-new{padding:12px 14px;border-bottom:1px solid var(--bd);font-size:14.5px;font-weight:600;color:var(--acc);cursor:pointer}
+  .side-item{display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid var(--bd);cursor:pointer}
+  .side-item.on{background:rgba(166,124,82,.12)}
+  .side-item .st{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+  .side-item .sd{font-size:11.5px;color:var(--sub);white-space:nowrap}
+  .side-item .sm{border:none;padding:4px 8px;color:var(--sub)}
 </style>
 </head>
 <body>
@@ -230,10 +268,30 @@
 </div>
 
 <div id="v-chat" class="view">
-  <header>
-    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1;white-space:nowrap">对话 · 查病句记录</span>
+  <header style="height:56px">
+    <button id="btnChatMenu" aria-label="对话列表">≡</button>
+    <span id="chatTitle" style="flex:1;min-width:0;text-align:center;font-size:15px;font-weight:600;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">新对话</span>
+    <button id="btnChatNew" aria-label="新对话">⊕</button>
   </header>
-  <main><div class="list" id="chatList"></div></main>
+  <div class="chat-msgs" id="chatMsgs"></div>
+  <div class="chat-inbar" id="chatInbar">
+    <textarea id="chatInput" rows="2" placeholder="发消息…"></textarea>
+    <div class="chat-inbar-act">
+      <button id="btnChatThink" class="think-btn" type="button">深度思考</button>
+      <button id="btnChatSend" class="pri" type="button">发送</button>
+    </div>
+  </div>
+</div>
+
+<div class="side-mask" id="chatSideMask">
+  <div class="side-drawer" id="chatSidebar">
+    <div class="side-head">
+      <button id="btnChatSideClose" aria-label="退出侧边栏">≡</button>
+      <span style="font-size:14.5px;font-weight:600;color:var(--fg);flex:1">对话列表</span>
+    </div>
+    <div class="side-new" id="btnChatSideNew">+ 新对话</div>
+    <div class="side-list" id="chatSideList"></div>
+  </div>
 </div>
 
 <div id="v-set" class="view">
@@ -260,7 +318,9 @@
 
   const $ = function(s){ return document.querySelector(s); };
   const vShelf=$('#v-shelf'), vBook=$('#v-book'), vEdit=$('#v-edit'), vChat=$('#v-chat'), vSet=$('#v-set');
-  const bookListEl=$('#bookList'), chListEl=$('#chList'), chatListEl=$('#chatList'), setBodyEl=$('#setBody'), boxBar=$('#boxBar');
+  const bookListEl=$('#bookList'), chListEl=$('#chList'), chatMsgsEl=$('#chatMsgs'), setBodyEl=$('#setBody'), boxBar=$('#boxBar');
+  const chatTitleEl=$('#chatTitle'), chatInputEl=$('#chatInput'), btnChatThinkEl=$('#btnChatThink'), btnChatSendEl=$('#btnChatSend');
+  const chatSideMaskEl=$('#chatSideMask'), chatSideListEl=$('#chatSideList');
   const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
 
@@ -272,7 +332,7 @@
   };
   let _reqSeq = 1;
   const _pendingReqs = {};
-  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiLastFail:null, appIcon:'a' };
+  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiChats:{}, aiLastFail:null, appIcon:'a' };
   const _aiStreamState = {};
 
   window.__aiChunk = function(reqId, delta){
@@ -494,6 +554,34 @@
     }
     if(op==='aiGetLastFail'){
       return Promise.resolve({ ok:true, fail:_memFallback.aiLastFail || null });
+    }
+    if(op==='chatListSessions'){
+      const arr=Object.keys(_memFallback.aiChats).map(function(k){ return _memFallback.aiChats[k]; })
+        .sort(function(a,b){ return (b.updatedAt||0)-(a.updatedAt||0); });
+      return Promise.resolve({ ok:true, sessions:arr });
+    }
+    if(op==='chatLoadSession'){
+      const s=_memFallback.aiChats[p.sessionId||''];
+      return Promise.resolve(s ? { ok:true, session:s } : { ok:false, error:'not-found' });
+    }
+    if(op==='chatSaveSession'){
+      const s=Object.assign({}, p.session||{});
+      if(!s.id) s.id='s_'+Date.now();
+      _memFallback.aiChats[s.id]=s;
+      return Promise.resolve({ ok:true, session:s });
+    }
+    if(op==='chatDeleteSession'){
+      delete _memFallback.aiChats[p.sessionId||''];
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='aiCancelChat'){
+      return Promise.resolve({ ok:true });
+    }
+    if(op==='aiChat'){
+      if(!_memFallback.aiCfg.hasKey){
+        return Promise.resolve({ ok:false, errKind:'no-key', status:0, error:'未配置 key，请先到「设置 → AI」填写 API Key' });
+      }
+      return Promise.resolve({ ok:false, errKind:'offline', status:0, error:'离线预览模式无法访问外部模型接口' });
     }
     if(op==='aiGetSeen'){
       return Promise.resolve({ ok:true, items: (_memFallback.aiSeen[p.chapterId||''] || []).slice() });
@@ -931,8 +1019,11 @@
     if(!S.chId) return;
     const cur = ed.value;
     const ls = lineStartOf(cur);
+    const top = hist.undo.length ? hist.undo[hist.undo.length - 1] : null;
     let target;
-    if(cur !== ls){
+    if(top !== null && top !== cur && top.length > ls.length && lineStartOf(top) === ls){
+      target = hist.undo.pop();       // 撤销注入等同行快照，保留注入前本行原有文字
+    }else if(cur !== ls){
       target = ls;                    // 先撤掉"还没写完的半行"
     }else if(hist.undo.length){
       target = hist.undo.pop();       // 再撤掉上一整行
@@ -1113,11 +1204,13 @@
     }catch(e){}
   }
   window.__writerCanGoBack = function(){
+    if(chatSideMaskEl && chatSideMaskEl.classList.contains('on')) return true;
     if(document.querySelector('.mask')) return true;
     if(aiState && aiState.open) return true;
     return currentView() !== 'shelf';
   };
   window.__writerGoBack = function(){
+    if(chatSideMaskEl && chatSideMaskEl.classList.contains('on')){ closeChatSidebar(); return true; }
     const masks = document.querySelectorAll('.mask');
     if(masks.length){ masks[masks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
@@ -1182,6 +1275,7 @@
     $('#btnFinal').classList.toggle('ghost', c.status==='done');
     renderEditStat();
     show(vEdit);
+    captureEditCtx();
     loadHist(id);
     if(indentFixed){
       const ok=await sPut('chapters',c);
@@ -2744,9 +2838,8 @@
           '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
         '</select></div>'+
         '<div class="set-row"><label>应用图标</label><div class="icon-opts" id="setIconOpts">'+
-          '<div class="icon-opt'+(activeIcon==='a'?' on':'')+'" data-icon="a"><span class="icon-swatch" style="background:#D98A3C"><i style="background:#FAF4E7"></i></span><span>橙黄底'+(activeIcon==='a'?' ✓':'')+'</span></div>'+
-          '<div class="icon-opt'+(activeIcon==='b'?' on':'')+'" data-icon="b"><span class="icon-swatch" style="background:#F7EFD9"><i style="background:#A67C52"></i></span><span>米黄底'+(activeIcon==='b'?' ✓':'')+'</span></div>'+
-          '<div class="icon-opt'+(activeIcon==='c'?' on':'')+'" data-icon="c"><span class="icon-swatch" style="background:#232328"><i style="background:#E5DAC3"></i></span><span>深色底'+(activeIcon==='c'?' ✓':'')+'</span></div>'+
+          '<div class="icon-opt'+(activeIcon==='a'?' on':'')+'" data-icon="a"><img src="ic_preview_a.png" width="40" height="40" style="border-radius:10px"><span>默认 A'+(activeIcon==='a'?' ✓':'')+'</span></div>'+
+          '<div class="icon-opt'+(activeIcon==='b'?' on':'')+'" data-icon="b"><img src="ic_preview_b.png" width="40" height="40" style="border-radius:10px"><span>图标 B'+(activeIcon==='b'?' ✓':'')+'</span></div>'+
         '</div></div>'+
       '</div></div>'+
 
@@ -2758,7 +2851,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.2（10302）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.3（10303）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>';
 
@@ -2983,8 +3076,8 @@
     mw.addEventListener('input',function(){ S.cfg.mw=+this.value; setBodyEl.querySelector('#pMwv').textContent=this.value; applyCfg(); saveCfg(); });
     ffsl.addEventListener('change',function(){ S.cfg.font=this.value; applyCfg(); saveCfg(); });
 
-    // 应用图标切换（A / B / C）
-    const iconNames = { a:'橙黄底', b:'米黄底', c:'深色底' };
+    // 应用图标切换（A / B 两套真实图标）
+    const iconNames = { a:'默认 A', b:'图标 B' };
     Array.prototype.forEach.call(setBodyEl.querySelectorAll('.icon-opt'), function(opt){
       opt.addEventListener('click', async function(){
         const target = opt.dataset.icon;
@@ -2994,7 +3087,7 @@
             const k = el.dataset.icon;
             const on = (k === target);
             el.classList.toggle('on', on);
-            const sp = el.querySelectorAll('span')[1];
+            const sp = el.querySelectorAll('span')[0];
             if(sp) sp.textContent = iconNames[k] + (on ? ' ✓' : '');
           });
           toast('已切换图标，桌面可能需要几秒刷新');
@@ -3018,7 +3111,17 @@
   function openAiSettings(){ openSettingsPage(); }
   function openSettings(){ openSettingsPage(); }
 
-  // ---------------- 对话页（2.4 查病句历史列表，不做聊天输入框） ----------------
+  // ---------------- 对话页（块二 + 块三只读工具 + 块四注入正文） ----------------
+  const lastEditCtx = { bookId:null, chId:null, selStart:0, selEnd:0 };
+  function captureEditCtx(){
+    if(S.chId && S.chapters[S.chId]){
+      lastEditCtx.chId = S.chId;
+      lastEditCtx.bookId = S.chapters[S.chId].bookId;
+      lastEditCtx.selStart = typeof ed.selectionStart === 'number' ? ed.selectionStart : (ed.value||'').length;
+      lastEditCtx.selEnd = typeof ed.selectionEnd === 'number' ? ed.selectionEnd : lastEditCtx.selStart;
+    }
+  }
+
   function fmtShortTime(ts){
     if(!ts) return '';
     const d = new Date(ts);
@@ -3026,64 +3129,347 @@
     return p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
   }
 
-  async function renderChatHistory(){
-    if(!chatListEl) return;
-    let list = [];
+  const chatState = {
+    sessions:[], cur:null, deepThink:false, sending:false, streamText:'', activeReqId:null
+  };
+
+  function makeNewSessionObj(){
+    const now = Date.now();
+    return {
+      id: 's_' + now + '_' + Math.random().toString(36).slice(2,6),
+      title: '新对话',
+      createdAt: now,
+      updatedAt: now,
+      messages: []
+    };
+  }
+
+  async function ensureChatInitialized(){
     try{
-      const r = await bridgeCall('aiListHistory', {});
-      if(r && Array.isArray(r.items)) list = r.items;
+      const r = await bridgeCall('chatListSessions', {});
+      if(r && Array.isArray(r.sessions)) chatState.sessions = r.sessions;
     }catch(e){}
+    if(!chatState.cur){
+      if(chatState.sessions.length){
+        try{
+          const lr = await bridgeCall('chatLoadSession', { sessionId: chatState.sessions[0].id });
+          if(lr && lr.ok && lr.session) chatState.cur = lr.session;
+        }catch(e){}
+      }
+      if(!chatState.cur) chatState.cur = makeNewSessionObj();
+    }
+    renderChatView();
+  }
+
+  async function saveCurrentChatSession(){
+    if(!chatState.cur) return;
+    chatState.cur.updatedAt = Date.now();
+    try{
+      await bridgeCall('chatSaveSession', { session: chatState.cur });
+      const r = await bridgeCall('chatListSessions', {});
+      if(r && Array.isArray(r.sessions)) chatState.sessions = r.sessions;
+    }catch(e){}
+  }
+
+  async function newChatSession(){
+    if(chatState.sending) return toast('正在回复中，请先停止');
+    chatState.cur = makeNewSessionObj();
+    chatState.streamText = '';
+    renderChatView();
+    closeChatSidebar();
+  }
+
+  function openChatSidebar(){
+    if(!chatSideMaskEl) return;
+    renderChatSidebar();
+    chatSideMaskEl.classList.add('on');
+  }
+  function closeChatSidebar(){
+    if(chatSideMaskEl) chatSideMaskEl.classList.remove('on');
+  }
+
+  function renderChatSidebar(){
+    if(!chatSideListEl) return;
+    const list = (chatState.sessions || []).slice().sort(function(a,b){ return (b.updatedAt||0)-(a.updatedAt||0); });
+    const curId = chatState.cur ? chatState.cur.id : '';
     if(!list.length){
-      chatListEl.innerHTML = '<div class="empty">还没有查过病句。<br>在章节页点 ⋯ → 查病句 试试。</div>';
+      chatSideListEl.innerHTML = '<div class="empty" style="padding:28px 14px">暂无历史对话</div>';
       return;
     }
-    chatListEl.innerHTML = list.map(function(it, idx){
-      const bt = it.bookTitle ? ('《'+esc(it.bookTitle)+'》') : '';
-      const ct = esc(it.chapterTitle || '未命名');
-      const cnt = Number(it.issueCount !== undefined ? it.issueCount : (Array.isArray(it.issues)?it.issues.length:0));
-      return '<div class="item" data-hidx="'+idx+'">'+
-        '<div class="t">'+bt+ct+'</div>'+
-        '<div class="s">'+esc(fmtShortTime(it.at))+' · '+cnt+' 条</div>'+
+    chatSideListEl.innerHTML = list.map(function(s){
+      const on = s.id === curId ? ' on' : '';
+      return '<div class="side-item'+on+'" data-sid="'+esc(s.id)+'">'+
+        '<div class="st">'+esc(s.title||'新对话')+'</div>'+
+        '<div class="sd">'+esc(fmtShortTime(s.updatedAt))+'</div>'+
+        '<button class="sm" data-smore="'+esc(s.id)+'" type="button">…</button>'+
       '</div>';
     }).join('');
-    Array.prototype.forEach.call(chatListEl.querySelectorAll('.item'), function(el){
-      el.addEventListener('click', async function(){
-        const idx = parseInt(el.dataset.hidx, 10);
-        const item = list[idx];
-        if(!item || !item.chapterId) return;
-        const bk = S.books.filter(function(b){ return b.id===item.bookId; })[0];
-        if(!bk){ toast('这本书已不在书架（可能已删除）'); return; }
-        S.bookId = item.bookId;
-        if(!S.chapters[item.chapterId]){
-          try{
-            const lr = await bridgeCall('loadChapter', { chapterId: item.chapterId });
-            if(lr && lr.ok && lr.chapter){ S.chapters[lr.chapter.id] = lr.chapter; X.loadedBodyIds.add(lr.chapter.id); }
-          }catch(e){}
-        }
-        if(!S.chapters[item.chapterId]){ toast('这一章已不在书库中'); return; }
-        await openChapter(item.chapterId);
-        openSavedAiHistory(item);
+    Array.prototype.forEach.call(chatSideListEl.querySelectorAll('.side-item'), function(el){
+      el.addEventListener('click', async function(ev){
+        if(ev.target && ev.target.dataset && ev.target.dataset.smore) return;
+        const sid = el.dataset.sid;
+        if(chatState.sending) return toast('正在回复中，请先停止');
+        try{
+          const lr = await bridgeCall('chatLoadSession', { sessionId: sid });
+          if(lr && lr.ok && lr.session){
+            chatState.cur = lr.session;
+            renderChatView();
+            closeChatSidebar();
+          }
+        }catch(e){}
+      });
+    });
+    Array.prototype.forEach.call(chatSideListEl.querySelectorAll('.sm'), function(btn){
+      btn.addEventListener('click', function(ev){
+        ev.stopPropagation();
+        const sid = btn.dataset.smore;
+        const target = list.filter(function(x){ return x.id===sid; })[0];
+        if(!target) return;
+        sheet(target.title||'新对话', [
+          { label:'重命名', fn:async function(){
+              const nt = prompt('新的对话标题', target.title || '新对话');
+              if(nt && nt.trim()){
+                target.title = nt.trim().slice(0, 40);
+                if(chatState.cur && chatState.cur.id === sid){
+                  chatState.cur.title = target.title;
+                  await saveCurrentChatSession();
+                  renderChatView();
+                } else {
+                  const lr = await bridgeCall('chatLoadSession', { sessionId: sid });
+                  if(lr && lr.ok && lr.session){
+                    lr.session.title = target.title;
+                    await bridgeCall('chatSaveSession', { session: lr.session });
+                    const r = await bridgeCall('chatListSessions', {});
+                    if(r && Array.isArray(r.sessions)) chatState.sessions = r.sessions;
+                  }
+                }
+                renderChatSidebar();
+              }
+          }},
+          { label:'删除', danger:true, fn:async function(){
+              if(!confirm('删除对话「'+(target.title||'新对话')+'」？删除后不可恢复。')) return;
+              await bridgeCall('chatDeleteSession', { sessionId: sid });
+              chatState.sessions = chatState.sessions.filter(function(x){ return x.id !== sid; });
+              if(chatState.cur && chatState.cur.id === sid){
+                chatState.cur = makeNewSessionObj();
+                renderChatView();
+              }
+              renderChatSidebar();
+              toast('已删除对话');
+          }}
+        ]);
       });
     });
   }
 
-  function openSavedAiHistory(item){
-    if(!item || !S.chId) return;
-    const text = ed.value || '';
-    const sentences = splitChapterSentences(text);
-    aiState.open = true;
-    aiState.running = false;
-    aiState.chId = S.chId;
-    aiState.text = text;
-    aiState.sentences = sentences;
-    aiState.issues = Array.isArray(item.issues) ? item.issues.slice() : [];
-    aiState.selectedIdx = aiState.issues.length ? 0 : -1;
-    aiState.streamChars = 0;
-    aiState.error = null;
-    aiState.errKind = null;
-    aiState.maxRound = item.roundCount || 1;
-    aiState.round = item.roundCount || 1;
-    renderAiDrawer();
+  function copyChatText(txt){
+    try{
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(txt).then(function(){ toast('已复制'); }).catch(function(){ toast('复制失败'); });
+        return;
+      }
+    }catch(e){}
+    toast('已复制');
+  }
+
+  /** 块四：全 App 唯一允许 AI 内容进入正文的入口（必须用户长按菜单 + 确认框 + 可撤销）。 */
+  async function injectAiTextToChapter(aiText){
+    const textToInsert = String(aiText || '');
+    if(!textToInsert.trim()){ toast('该消息为空'); return; }
+
+    let targetChId = (S.chId && S.chapters[S.chId]) ? S.chId : (lastEditCtx.chId || null);
+    if(!targetChId){
+      toast('请先打开要注入的章节');
+      return;
+    }
+    let ch = S.chapters[targetChId];
+    if(!ch){
+      try{
+        const lr = await bridgeCall('loadChapter', { chapterId: targetChId });
+        if(lr && lr.ok && lr.chapter){ ch = lr.chapter; S.chapters[ch.id] = ch; X.loadedBodyIds.add(ch.id); }
+      }catch(e){}
+    }
+    if(!ch || ch.deletedAt){
+      toast('请先打开要注入的章节');
+      return;
+    }
+    const bk = S.books.filter(function(b){ return b.id === ch.bookId; })[0];
+    const bookName = bk ? (bk.title || '未命名') : '未知书';
+    const chLabel = '第' + (ch.seq || '?') + '章《' + (ch.title || '未命名') + '》';
+    const pos = (S.chId === targetChId && typeof ed.selectionStart === 'number')
+      ? ed.selectionStart
+      : (typeof lastEditCtx.selStart === 'number' ? lastEditCtx.selStart : (ch.content || '').length);
+    const preview60 = textToInsert.slice(0, 60) + (textToInsert.length > 60 ? '…' : '');
+
+    if(!confirm('确认将以下内容注入到正文？\n\n目标：《' + bookName + '》' + chLabel + '（光标位置 ' + pos + '）\n\n前 60 字预览：\n' + preview60)){
+      return;
+    }
+
+    S.bookId = ch.bookId;
+    if(S.chId !== targetChId || currentView() !== 'edit'){
+      await openChapter(targetChId);
+    }
+    const curBody = ed.value || '';
+    const start = Math.max(0, Math.min(pos, curBody.length));
+    const end = (S.chId === targetChId && typeof ed.selectionEnd === 'number')
+      ? Math.max(start, Math.min(ed.selectionEnd, curBody.length))
+      : start;
+
+    pushHist(curBody);
+    programmatic = true;
+    const nextBody = curBody.slice(0, start) + textToInsert + curBody.slice(end);
+    ed.value = nextBody;
+    try{ ed.focus(); ed.setSelectionRange(start + textToInsert.length, start + textToInsert.length); }catch(e){}
+    programmatic = false;
+    ch.content = nextBody;
+    scheduleSave();
+    renderEditStat(' · 未保存');
+    ensureCaretVisible();
+    toast('已注入到正文（可点 ↶ 撤销）');
+  }
+
+  function openAiBubbleMenu(aiText){
+    sheet('AI 回复操作', [
+      { label:'复制', fn:function(){ copyChatText(aiText); } },
+      { label:'注入到正文', fn:function(){ injectAiTextToChapter(aiText); } }
+    ]);
+  }
+
+  function bindAiBubbleLongPress(el, aiText){
+    let lpTimer = null;
+    function clearLp(){ if(lpTimer){ clearTimeout(lpTimer); lpTimer = null; } }
+    el.addEventListener('touchstart', function(){
+      clearLp();
+      lpTimer = setTimeout(function(){ lpTimer = null; openAiBubbleMenu(aiText); }, 480);
+    });
+    el.addEventListener('touchend', clearLp);
+    el.addEventListener('touchmove', clearLp);
+    el.addEventListener('touchcancel', clearLp);
+    el.addEventListener('contextmenu', function(e){
+      if(e && e.preventDefault) e.preventDefault();
+      openAiBubbleMenu(aiText);
+    });
+  }
+
+  function renderChatView(){
+    if(!chatMsgsEl) return;
+    const ses = chatState.cur || makeNewSessionObj();
+    if(chatTitleEl) chatTitleEl.textContent = ses.title || '新对话';
+    if(btnChatThinkEl) btnChatThinkEl.classList.toggle('on', !!chatState.deepThink);
+    if(btnChatSendEl){
+      btnChatSendEl.textContent = chatState.sending ? '停止' : '发送';
+    }
+
+    const msgs = Array.isArray(ses.messages) ? ses.messages : [];
+    if(!msgs.length && !chatState.sending){
+      chatMsgsEl.innerHTML =
+        '<div class="chat-empty">'+
+          '<img src="ic_preview_a.png" alt="写作台">'+
+          '<div>嗨！今天想聊些什么？</div>'+
+        '</div>';
+      return;
+    }
+
+    let html = msgs.map(function(m, idx){
+      const isUser = m.role === 'user';
+      let toolsHtml = '';
+      if(!isUser && Array.isArray(m.toolReads) && m.toolReads.length){
+        toolsHtml = m.toolReads.map(function(tr){
+          const label = '已读取《' + esc(tr.bookTitle||'') + '》第' + (tr.seq||'?') + '章 ' + (tr.words||0) + ' 字';
+          return '<div class="tool-card">'+
+            '<div class="tool-head"><span>'+label+'</span><span>展开 ▾</span></div>'+
+            '<div class="tool-body">'+esc(tr.text||'')+'</div>'+
+          '</div>';
+        }).join('');
+      }
+      return '<div class="chat-msg '+(isUser?'user':'ai')+'" data-midx="'+idx+'">'+
+        toolsHtml+
+        '<div class="chat-bubble">'+esc(m.text||'')+'</div>'+
+      '</div>';
+    }).join('');
+
+    if(chatState.sending){
+      html += '<div class="chat-msg ai" id="chatStreamingMsg"><div class="chat-bubble" id="chatStreamBubble">'+
+        esc(chatState.streamText || '正在思考…')+'</div></div>';
+    }
+
+    chatMsgsEl.innerHTML = html;
+    Array.prototype.forEach.call(chatMsgsEl.querySelectorAll('.tool-head'), function(th){
+      th.addEventListener('click', function(){
+        if(th.parentNode && th.parentNode.classList) th.parentNode.classList.toggle('open');
+      });
+    });
+    Array.prototype.forEach.call(chatMsgsEl.querySelectorAll('.chat-msg.ai'), function(row){
+      const idx = parseInt(row.dataset.midx, 10);
+      if(!isNaN(idx) && msgs[idx]){
+        bindAiBubbleLongPress(row, msgs[idx].text || '');
+      }
+    });
+    chatMsgsEl.scrollTop = chatMsgsEl.scrollHeight;
+  }
+
+  async function sendChatMessage(){
+    if(chatState.sending){
+      try{ await bridgeCall('aiCancelChat', {}); }catch(e){}
+      return;
+    }
+    const text = (chatInputEl ? chatInputEl.value : '').trim();
+    if(!text) return;
+    if(!chatState.cur) chatState.cur = makeNewSessionObj();
+    const ses = chatState.cur;
+    if(!ses.messages.length && (ses.title === '新对话' || !ses.title)){
+      ses.title = text.slice(0, 20);
+    }
+    ses.messages.push({ role:'user', text:text, at:Date.now() });
+    if(chatInputEl) chatInputEl.value = '';
+
+    chatState.sending = true;
+    chatState.streamText = '';
+    const reqId = 'chat_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+    chatState.activeReqId = reqId;
+    renderChatView();
+    await saveCurrentChatSession();
+
+    _aiStreamState[reqId] = {
+      chunks: 0,
+      done: false,
+      onChunk: function(_total, delta){
+        chatState.streamText += String(delta || '');
+        const b = $('#chatStreamBubble');
+        if(b) b.textContent = chatState.streamText;
+        if(chatMsgsEl) chatMsgsEl.scrollTop = chatMsgsEl.scrollHeight;
+      }
+    };
+
+    try{
+      const res = await bridgeCall('aiChat', {
+        reqId: reqId,
+        deepThink: !!chatState.deepThink,
+        messages: ses.messages.map(function(m){ return { role:m.role, text:m.text }; })
+      });
+      delete _aiStreamState[reqId];
+      if(res && res.ok){
+        ses.messages.push({
+          role: 'assistant',
+          text: res.reply || chatState.streamText || '',
+          toolReads: Array.isArray(res.toolReads) ? res.toolReads : [],
+          at: Date.now()
+        });
+      } else {
+        const errMsg = (res && res.error) ? res.error : '对话失败（offline）';
+        ses.messages.push({ role:'assistant', text:'[错误] ' + errMsg, at:Date.now() });
+        toast(errMsg);
+      }
+    }catch(e){
+      delete _aiStreamState[reqId];
+      ses.messages.push({ role:'assistant', text:'[错误] ' + ((e&&e.message)||'网络异常'), at:Date.now() });
+    }finally{
+      chatState.sending = false;
+      chatState.streamText = '';
+      chatState.activeReqId = null;
+      await saveCurrentChatSession();
+      renderChatView();
+    }
   }
 
   // ---------------- AI 查病句（2.1 / 2.2 / 2.3，绝不改写正文） ----------------
@@ -3141,6 +3527,7 @@
   function closeAiDrawer(){
     aiState.open = false;
     if(aiDrawerEl){ aiDrawerEl.classList.remove('on'); aiDrawerEl.innerHTML = ''; }
+    if(ed) ed.style.paddingBottom = '';
   }
 
   function locateSentenceOffset(issue){
@@ -3217,8 +3604,11 @@
 
     const listHtml = aiState.issues.map(function(it, i){
       const on = i === aiState.selectedIdx ? ' on' : '';
+      const q = (it.quote || '').trim();
+      const qHtml = q ? ('<div class="ai-q">「'+esc(q.slice(0, 12))+'」</div>') : '';
       return '<div class="ai-item'+on+'" data-idx="'+i+'">'+
-        '第 '+(it.p+1)+' 段第 '+(it.s+1)+' 句 · <b>'+esc(it.kind||'其他')+'</b> · '+esc(it.reason||'')+
+        '<div>第 '+(it.p+1)+' 段第 '+(it.s+1)+' 句 · <b>'+esc(it.kind||'其他')+'</b> · '+esc(it.reason||'')+'</div>'+
+        qHtml+
       '</div>';
     }).join('');
 
@@ -3246,6 +3636,10 @@
       (listHtml ? '<div class="ai-list">'+listHtml+'</div>' : '')+
       detailHtml+
       footHtml;
+
+    if(ed && aiDrawerEl){
+      ed.style.paddingBottom = ((aiDrawerEl.offsetHeight || 220) + 24) + 'px';
+    }
 
     const btnCfgTop = aiDrawerEl.querySelector('#btnAiCfgTop');
     if(btnCfgTop) btnCfgTop.addEventListener('click', function(){ openAiSettings(); });
@@ -3445,8 +3839,26 @@
     }
   });
   if(tabChatBtn) tabChatBtn.addEventListener('click', function(){
-    renderChatHistory();
+    ensureChatInitialized();
     show(vChat);
+  });
+  if($('#btnChatMenu')) $('#btnChatMenu').addEventListener('click', openChatSidebar);
+  if($('#btnChatNew')) $('#btnChatNew').addEventListener('click', newChatSession);
+  if($('#btnChatSideClose')) $('#btnChatSideClose').addEventListener('click', closeChatSidebar);
+  if($('#btnChatSideNew')) $('#btnChatSideNew').addEventListener('click', newChatSession);
+  if(chatSideMaskEl) chatSideMaskEl.addEventListener('click', function(e){
+    if(e.target === chatSideMaskEl) closeChatSidebar();
+  });
+  if(btnChatThinkEl) btnChatThinkEl.addEventListener('click', function(){
+    chatState.deepThink = !chatState.deepThink;
+    btnChatThinkEl.classList.toggle('on', chatState.deepThink);
+  });
+  if(btnChatSendEl) btnChatSendEl.addEventListener('click', sendChatMessage);
+  if(chatInputEl) chatInputEl.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' && !e.shiftKey && !e.isComposing){
+      e.preventDefault();
+      sendChatMessage();
+    }
   });
   $('#btnMore').addEventListener('click',function(){
     const c=S.chapters[S.chId];
@@ -3597,12 +4009,17 @@
 
   ed.addEventListener('input',function(){
     if(programmatic) return;
+    captureEditCtx();
     if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
     scheduleSave();
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
     else ensureCaretVisible();
   });
+  ed.addEventListener('keyup', captureEditCtx);
+  ed.addEventListener('mouseup', captureEditCtx);
+  ed.addEventListener('select', captureEditCtx);
   ed.addEventListener('focus',function(){
+    captureEditCtx();
     setTimeout(ensureCaretVisible, 80);
     setTimeout(ensureCaretVisible, 280);
   });

@@ -529,6 +529,70 @@ public final class MainActivity extends Activity {
                 return;
             }
 
+            if ("aiCancelChat".equals(op)) {
+                aiService.cancelChat();
+                JSONObject ok = new JSONObject();
+                try { ok.put("ok", true); } catch (Exception ignored) {}
+                sendJsResult(reqId, true, ok);
+                return;
+            }
+
+            if ("aiChat".equals(op)) {
+                aiNetExecutor.execute(() -> {
+                    String aiReqId = String.valueOf(reqId);
+                    try {
+                        JSONObject p = (jsonPayload == null || jsonPayload.isEmpty())
+                                ? new JSONObject()
+                                : new JSONObject(jsonPayload);
+                        if (!p.optString("reqId", "").isEmpty()) {
+                            aiReqId = p.optString("reqId");
+                        } else {
+                            p.put("reqId", aiReqId);
+                        }
+                        final String cbReqId = aiReqId;
+                        WriterAiService.ReadOnlyLibrary roLib = new WriterAiService.ReadOnlyLibrary() {
+                            @Override
+                            public JSONArray getActiveBooks() {
+                                return store.getActiveBooks();
+                            }
+
+                            @Override
+                            public JSONObject listChapters(String bookId, String shardId) {
+                                try {
+                                    return store.listChapters(bookId, shardId);
+                                } catch (Exception e) {
+                                    return new JSONObject();
+                                }
+                            }
+
+                            @Override
+                            public JSONObject loadChapter(String chapterId) {
+                                try {
+                                    return store.loadChapter(chapterId);
+                                } catch (Exception e) {
+                                    return new JSONObject();
+                                }
+                            }
+                        };
+                        JSONObject res = aiService.aiChat(p, roLib, (id, delta) -> sendAiChunk(id, delta));
+                        sendAiDone(cbReqId, res);
+                        sendJsResult(reqId, true, res);
+                    } catch (Throwable t) {
+                        AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), t);
+                        JSONObject err = new JSONObject();
+                        try {
+                            err.put("ok", false);
+                            err.put("errKind", "offline");
+                            err.put("error", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                        } catch (Exception ignored) {
+                        }
+                        sendAiDone(aiReqId, err);
+                        sendJsResult(reqId, true, err);
+                    }
+                });
+                return;
+            }
+
             if ("aiListModels".equals(op) || "aiTestConn".equals(op)) {
                 aiNetExecutor.execute(() -> {
                     try {
@@ -846,6 +910,22 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, aiService.aiGetLastFail());
                             break;
                         }
+                        case "chatListSessions": {
+                            sendJsResult(reqId, true, aiService.chatListSessions());
+                            break;
+                        }
+                        case "chatLoadSession": {
+                            sendJsResult(reqId, true, aiService.chatLoadSession(p.optString("sessionId", "")));
+                            break;
+                        }
+                        case "chatSaveSession": {
+                            sendJsResult(reqId, true, aiService.chatSaveSession(p.optJSONObject("session")));
+                            break;
+                        }
+                        case "chatDeleteSession": {
+                            sendJsResult(reqId, true, aiService.chatDeleteSession(p.optString("sessionId", "")));
+                            break;
+                        }
                         case "readLogs": {
                             sendJsResult(reqId, true, readAppLogs());
                             break;
@@ -879,38 +959,32 @@ public final class MainActivity extends Activity {
         String pkg = getPackageName();
         int b = pm.getComponentEnabledSetting(new ComponentName(pkg, pkg + ".MainActivityAliasB"));
         if (b == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return "b";
-        int c = pm.getComponentEnabledSetting(new ComponentName(pkg, pkg + ".MainActivityAliasC"));
-        if (c == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return "c";
         return "a";
     }
 
     private JSONObject switchAppIcon(String key) {
-        String target = ("b".equals(key) || "c".equals(key)) ? key : "a";
+        String target = "b".equals(key) ? "b" : "a";
         JSONObject out = new JSONObject();
         try {
             PackageManager pm = getPackageManager();
             String pkg = getPackageName();
-            String[] keys = {"a", "b", "c"};
             String[] aliases = {
                     pkg + ".MainActivityAliasA",
-                    pkg + ".MainActivityAliasB",
-                    pkg + ".MainActivityAliasC"
+                    pkg + ".MainActivityAliasB"
             };
-            int targetIdx = "b".equals(target) ? 1 : ("c".equals(target) ? 2 : 0);
-            // 先启用目标 alias 再禁用其余，避免桌面瞬间无任何 LAUNCHER 入口；不重启 App
+            int targetIdx = "b".equals(target) ? 1 : 0;
+            // 先启用目标 alias 再禁用另一个，避免桌面瞬间无任何 LAUNCHER 入口；不重启 App
             pm.setComponentEnabledSetting(
                     new ComponentName(pkg, aliases[targetIdx]),
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP
             );
-            for (int i = 0; i < keys.length; i++) {
-                if (i == targetIdx) continue;
-                pm.setComponentEnabledSetting(
-                        new ComponentName(pkg, aliases[i]),
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.DONT_KILL_APP
-                );
-            }
+            int otherIdx = 1 - targetIdx;
+            pm.setComponentEnabledSetting(
+                    new ComponentName(pkg, aliases[otherIdx]),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+            );
             runOnUiThread(() -> Toast.makeText(
                     MainActivity.this,
                     "已切换图标，桌面可能需要几秒刷新",

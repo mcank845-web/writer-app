@@ -21,11 +21,15 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 原生 AI 查病句通道与状态管理（v1.3.2）：
@@ -41,6 +45,30 @@ public final class WriterAiService {
     public interface StreamCallback {
         void onChunk(String reqId, String delta);
     }
+
+    /** 只读书库访问接口（块三：仅允许读，严禁任何写入方法）。 */
+    public interface ReadOnlyLibrary {
+        JSONArray getActiveBooks();
+        JSONObject listChapters(String bookId, String shardId);
+        JSONObject loadChapter(String chapterId);
+    }
+
+    public static final int MAX_CHAT_SESSIONS = 50;
+    public static final int MAX_TOOL_ROUNDS = 3;
+    public static final int READ_CHAPTER_MAX_CHARS = 8000;
+
+    public static final String CHAT_SYSTEM_PROMPT =
+            "你是写作台里的 AI 创作助手。\n" +
+            "当前仅提供三个严格只读工具，如需要查阅用户的小说内容，请单独输出一行工具指令（不要加多余文字）：\n" +
+            "1) [[tool: list_books {}]]  —— 列出书架上的书名和章数\n" +
+            "2) [[tool: list_chapters {\"book\":\"书名\",\"from\":1,\"count\":50}]]  —— 列出章节目录（最多50条）\n" +
+            "3) [[tool: read_chapter {\"book\":\"书名\",\"chapter\":1}]]  —— 读取指定章节正文\n" +
+            "硬约束：这些工具只是阅读，任何情况下都不许修改正文，也不许编造未读取到的正文内容。";
+
+    private static final Pattern TOOL_CALL_PATTERN = Pattern.compile(
+            "\\[\\[tool:\\s*([a-zA-Z0-9_]+)\\s*(\\{.*?\\})?\\s*\\]\\]",
+            Pattern.DOTALL
+    );
 
     public static final String DEFAULT_PROVIDER = "deepseek";
     public static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
@@ -110,10 +138,24 @@ public final class WriterAiService {
                 String reqId
         ) throws ProviderException, IOException;
 
+        String chatMessagesStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                JSONArray messages,
+                int maxTokens,
+                boolean jsonMode,
+                Boolean deepThinkOverride,
+                StreamCallback cb,
+                String reqId,
+                AtomicBoolean cancelFlag
+        ) throws ProviderException, IOException;
+
         List<ModelItem> listModels(AiCfg cfg, String key) throws ProviderException, IOException;
     }
 
     private final File aiDir;
+    private final File chatDir;
     private final File memoryDir;
     private final File logRootDir;
     private final File keyFile;
@@ -123,12 +165,15 @@ public final class WriterAiService {
     private final File historyFile;
     private final File lastFailFile;
     private final Object aiLock = new Object();
+    private final Object chatLock = new Object();
+    private volatile AtomicBoolean activeChatCancel = null;
 
     private final ChatProvider openAiProvider = new OpenAiCompatProvider();
     private final ChatProvider anthropicProvider = new AnthropicProvider();
 
     public WriterAiService(File appFilesDir, File logRootDir) {
         this.aiDir = new File(appFilesDir, "ai");
+        this.chatDir = new File(appFilesDir, "chat");
         this.memoryDir = new File(appFilesDir, "memory");
         this.logRootDir = logRootDir;
         this.keyFile = new File(aiDir, "key.txt");
@@ -144,6 +189,7 @@ public final class WriterAiService {
         try {
             AtomicFileOps.ensureDir(aiDir);
             restrictOwnerOnly(aiDir, true);
+            AtomicFileOps.ensureDir(chatDir);
             AtomicFileOps.ensureDir(memoryDir);
         } catch (IOException ignored) {
         }
@@ -692,12 +738,34 @@ public final class WriterAiService {
                 StreamCallback cb,
                 String reqId
         ) throws ProviderException, IOException {
+            JSONArray msgs = new JSONArray();
             try {
-                return doChatStream(cfg, key, systemPrompt, userText, maxTokens, jsonMode, cb, reqId);
+                msgs.put(new JSONObject().put("role", "user").put("content", userText));
+            } catch (JSONException ignored) {
+            }
+            return chatMessagesStream(cfg, key, systemPrompt, msgs, maxTokens, jsonMode, null, cb, reqId, null);
+        }
+
+        @Override
+        public String chatMessagesStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                JSONArray messages,
+                int maxTokens,
+                boolean jsonMode,
+                Boolean deepThinkOverride,
+                StreamCallback cb,
+                String reqId,
+                AtomicBoolean cancelFlag
+        ) throws ProviderException, IOException {
+            boolean useThinkingParam = jsonMode || deepThinkOverride != null;
+            try {
+                return doChatStream(cfg, key, systemPrompt, messages, maxTokens, jsonMode, deepThinkOverride, useThinkingParam, cb, reqId, cancelFlag);
             } catch (ProviderException pe) {
-                if (jsonMode && pe.status == 400 && isUnsupportedParamError(pe.rawBody)) {
+                if (useThinkingParam && pe.status == 400 && isUnsupportedParamError(pe.rawBody)) {
                     // 兼容降级：去掉 thinking 与 response_format 再重试一次（仅一次）
-                    return doChatStream(cfg, key, systemPrompt, userText, maxTokens, false, cb, reqId);
+                    return doChatStream(cfg, key, systemPrompt, messages, maxTokens, false, null, false, cb, reqId, cancelFlag);
                 }
                 throw pe;
             }
@@ -713,11 +781,14 @@ public final class WriterAiService {
                 AiCfg cfg,
                 String key,
                 String systemPrompt,
-                String userText,
+                JSONArray userMessages,
                 int maxTokens,
-                boolean withThinkingAndJson,
+                boolean jsonMode,
+                Boolean deepThinkOverride,
+                boolean includeThinkingAndFormat,
                 StreamCallback cb,
-                String reqId
+                String reqId,
+                AtomicBoolean cancelFlag
         ) throws ProviderException, IOException {
             String endpoint = cfg.baseUrl.replaceAll("/+$", "");
             if (!endpoint.endsWith("/chat/completions")) {
@@ -741,15 +812,28 @@ public final class WriterAiService {
                 try {
                     body.put("model", cfg.model);
                     JSONArray msgs = new JSONArray();
-                    msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt));
-                    msgs.put(new JSONObject().put("role", "user").put("content", userText));
+                    if (systemPrompt != null && !systemPrompt.isEmpty()) {
+                        msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+                    }
+                    if (userMessages != null) {
+                        for (int i = 0; i < userMessages.length(); i++) {
+                            JSONObject m = userMessages.optJSONObject(i);
+                            if (m != null) msgs.put(m);
+                        }
+                    }
                     body.put("messages", msgs);
                     body.put("stream", true);
                     body.put("temperature", 0.2d);
                     body.put("max_tokens", maxTokens);
-                    if (withThinkingAndJson) {
-                        body.put("thinking", new JSONObject().put("type", "disabled"));
-                        body.put("response_format", new JSONObject().put("type", "json_object"));
+                    if (includeThinkingAndFormat) {
+                        if (deepThinkOverride != null) {
+                            body.put("thinking", new JSONObject().put("type", deepThinkOverride ? "enabled" : "disabled"));
+                        } else if (jsonMode) {
+                            body.put("thinking", new JSONObject().put("type", "disabled"));
+                        }
+                        if (jsonMode) {
+                            body.put("response_format", new JSONObject().put("type", "json_object"));
+                        }
                     }
                 } catch (JSONException ignored) {
                 }
@@ -772,6 +856,7 @@ public final class WriterAiService {
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        if (cancelFlag != null && cancelFlag.get()) break;
                         String trimmed = line.trim();
                         if (trimmed.isEmpty() || trimmed.startsWith(":")) continue;
                         if (trimmed.startsWith("data:")) {
@@ -914,6 +999,27 @@ public final class WriterAiService {
                 StreamCallback cb,
                 String reqId
         ) throws ProviderException, IOException {
+            JSONArray msgs = new JSONArray();
+            try {
+                msgs.put(new JSONObject().put("role", "user").put("content", userText));
+            } catch (JSONException ignored) {
+            }
+            return chatMessagesStream(cfg, key, systemPrompt, msgs, maxTokens, jsonMode, null, cb, reqId, null);
+        }
+
+        @Override
+        public String chatMessagesStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                JSONArray userMessages,
+                int maxTokens,
+                boolean jsonMode,
+                Boolean deepThinkOverride,
+                StreamCallback cb,
+                String reqId,
+                AtomicBoolean cancelFlag
+        ) throws ProviderException, IOException {
             String endpoint = baseWithoutV1(cfg.baseUrl) + "/v1/messages";
             HttpURLConnection conn = null;
             StringBuilder replyBuf = new StringBuilder();
@@ -937,7 +1043,12 @@ public final class WriterAiService {
                         body.put("system", systemPrompt);
                     }
                     JSONArray msgs = new JSONArray();
-                    msgs.put(new JSONObject().put("role", "user").put("content", userText));
+                    if (userMessages != null) {
+                        for (int i = 0; i < userMessages.length(); i++) {
+                            JSONObject m = userMessages.optJSONObject(i);
+                            if (m != null) msgs.put(m);
+                        }
+                    }
                     body.put("messages", msgs);
                     body.put("stream", true);
                     body.put("temperature", 0.2d);
@@ -960,6 +1071,7 @@ public final class WriterAiService {
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        if (cancelFlag != null && cancelFlag.get()) break;
                         String trimmed = line.trim();
                         if (trimmed.isEmpty() || trimmed.startsWith(":") || trimmed.startsWith("event:")) {
                             continue;
@@ -1592,6 +1704,457 @@ public final class WriterAiService {
                 } catch (JSONException ignored) {
                 }
                 return out;
+            }
+        }
+    }
+
+    // ==================== 块二 & 块三：自由对话 + 只读工具 + 会话存储 ====================
+
+    public void cancelChat() {
+        AtomicBoolean f = activeChatCancel;
+        if (f != null) f.set(true);
+    }
+
+    /** 自由对话（带只读工具循环，最多 3 次工具调用；深度思考开关仅透传 thinking 参数）。 */
+    public JSONObject aiChat(JSONObject payload, ReadOnlyLibrary lib, StreamCallback cb) {
+        long t0 = System.currentTimeMillis();
+        String reqId = payload != null ? payload.optString("reqId", "") : "";
+        boolean deepThink = payload != null && payload.optBoolean("deepThink", false);
+        AiCfg cfg = toAiCfg(readCfgObject(), null);
+
+        JSONArray inputMsgs = payload != null ? payload.optJSONArray("messages") : null;
+        JSONArray convMsgs = new JSONArray();
+        int promptChars = CHAT_SYSTEM_PROMPT.length();
+        if (inputMsgs != null) {
+            for (int i = 0; i < inputMsgs.length(); i++) {
+                JSONObject m = inputMsgs.optJSONObject(i);
+                if (m == null) continue;
+                String role = "assistant".equals(m.optString("role", "")) ? "assistant" : "user";
+                String text = m.optString("text", m.optString("content", "")).trim();
+                if (text.isEmpty()) continue;
+                promptChars += text.length();
+                try {
+                    convMsgs.put(new JSONObject().put("role", role).put("content", text));
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+
+        String key = readKey();
+        if (key.isEmpty()) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_NO_KEY", "对话未配置 key，已阻止网络请求");
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            return buildFailureResult("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, "接口地址（Base URL）未填写", usage, false);
+        }
+        if (cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            return buildFailureResult("rejected", 400, "未指定模型名，请先到「设置 → AI」填写", usage, false);
+        }
+
+        AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        activeChatCancel = cancelFlag;
+        JSONArray toolReads = new JSONArray();
+        int totalReplyChars = 0;
+        String finalReply = "";
+
+        try {
+            for (int toolRound = 0; toolRound <= MAX_TOOL_ROUNDS; toolRound++) {
+                if (cancelFlag.get()) break;
+                String rawTurn = providerFor(cfg).chatMessagesStream(
+                        cfg, key, CHAT_SYSTEM_PROMPT, convMsgs, 4000, false, deepThink, cb, reqId, cancelFlag);
+                totalReplyChars += rawTurn.length();
+                if (cancelFlag.get()) {
+                    finalReply = stripToolLines(rawTurn);
+                    break;
+                }
+
+                Matcher m = TOOL_CALL_PATTERN.matcher(rawTurn);
+                if (!m.find()) {
+                    finalReply = stripToolLines(rawTurn);
+                    break;
+                }
+
+                if (toolRound >= MAX_TOOL_ROUNDS) {
+                    finalReply = "我查了几次还没找到，你能说得更具体吗";
+                    break;
+                }
+
+                String toolName = m.group(1);
+                String toolArgsJson = m.group(2) == null ? "{}" : m.group(2);
+                String toolResult = executeReadOnlyTool(toolName, toolArgsJson, lib, toolReads);
+
+                convMsgs.put(new JSONObject().put("role", "assistant").put("content", rawTurn));
+                convMsgs.put(new JSONObject().put("role", "user").put("content",
+                        "【只读工具返回 " + toolName + "】\n" + toolResult +
+                        "\n请基于上述读取结果继续回答；若未找到可纠正参数再查一次，严禁修改或编造正文。"));
+                promptChars += toolResult.length();
+            }
+
+            if (cancelFlag.get() && finalReply.isEmpty()) {
+                finalReply = "（已停止生成）";
+            }
+
+            JSONObject usage = buildAndAppendLedger(
+                    "chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, true, null);
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("reply", finalReply);
+            ok.put("toolReads", toolReads);
+            ok.put("cancelled", cancelFlag.get());
+            ok.put("usage", usage);
+            return ok;
+        } catch (ProviderException pe) {
+            long ms = System.currentTimeMillis() - t0;
+            writeLastFail(cfg.provider, pe.status, reqId, ms, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            return buildFailureResult(pe.errKind, pe.status, pe.getMessage(), usage, true);
+        } catch (SocketTimeoutException te) {
+            long ms = System.currentTimeMillis() - t0;
+            String msg = "网络请求超时（offline）";
+            writeLastFail(cfg.provider, 0, reqId, ms, "offline", msg, String.valueOf(te.getMessage()));
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
+        } catch (IOException ioe) {
+            long ms = System.currentTimeMillis() - t0;
+            String msg = "网络异常（offline）：" + ioe.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, ms, "offline", msg, String.valueOf(ioe.getMessage()));
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
+        } catch (Exception e) {
+            long ms = System.currentTimeMillis() - t0;
+            AtomicFileOps.writeCrashLog(logRootDir, e);
+            String msg = "对话异常（offline）：" + e.getMessage();
+            writeLastFail(cfg.provider, 0, reqId, ms, "offline", msg, String.valueOf(e.getMessage()));
+            JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
+        } finally {
+            if (activeChatCancel == cancelFlag) activeChatCancel = null;
+        }
+    }
+
+    private static String stripToolLines(String raw) {
+        if (raw == null) return "";
+        return TOOL_CALL_PATTERN.matcher(raw).replaceAll("").trim();
+    }
+
+    /** 执行白名单只读工具（list_books / list_chapters / read_chapter），严禁任何写入。 */
+    static String executeReadOnlyTool(
+            String toolName,
+            String argsJson,
+            ReadOnlyLibrary lib,
+            JSONArray toolReadsOut
+    ) {
+        if (lib == null) return "{\"error\":\"书库未就绪\"}";
+        JSONObject args;
+        try {
+            args = (argsJson == null || argsJson.trim().isEmpty()) ? new JSONObject() : new JSONObject(argsJson);
+        } catch (Exception e) {
+            args = new JSONObject();
+        }
+
+        try {
+            if ("list_books".equals(toolName)) {
+                JSONArray books = lib.getActiveBooks();
+                JSONArray out = new JSONArray();
+                if (books != null) {
+                    for (int i = 0; i < books.length(); i++) {
+                        JSONObject b = books.optJSONObject(i);
+                        if (b == null) continue;
+                        out.put(new JSONObject()
+                                .put("title", b.optString("title", "未命名"))
+                                .put("chapters", b.optInt("chaptersCount", 0)));
+                    }
+                }
+                return out.toString();
+            }
+
+            if ("list_chapters".equals(toolName)) {
+                String q = args.optString("book", "").trim();
+                BookMatch bm = matchBookByName(lib.getActiveBooks(), q);
+                if (bm.error != null) return new JSONObject().put("error", bm.error).toString();
+                int fromSeq = Math.max(1, args.optInt("from", 1));
+                int count = Math.max(1, Math.min(50, args.optInt("count", 50)));
+                JSONArray out = new JSONArray();
+                String shardId = "";
+                while (out.length() < count) {
+                    JSONObject page = lib.listChapters(bm.book.optString("id", ""), shardId);
+                    if (page == null || !page.optBoolean("ok", false)) break;
+                    JSONArray chs = page.optJSONArray("chapters");
+                    if (chs != null) {
+                        for (int i = 0; i < chs.length() && out.length() < count; i++) {
+                            JSONObject c = chs.optJSONObject(i);
+                            if (c == null) continue;
+                            int seq = c.optInt("seq", 0);
+                            if (seq >= fromSeq) {
+                                out.put(new JSONObject().put("seq", seq).put("title", c.optString("title", "")));
+                            }
+                        }
+                    }
+                    if (!page.optBoolean("hasMore", false)) break;
+                    shardId = page.optString("nextShardId", "");
+                    if (shardId.isEmpty()) break;
+                }
+                return out.toString();
+            }
+
+            if ("read_chapter".equals(toolName)) {
+                String q = args.optString("book", "").trim();
+                BookMatch bm = matchBookByName(lib.getActiveBooks(), q);
+                if (bm.error != null) return new JSONObject().put("error", bm.error).toString();
+
+                int targetSeq = args.optInt("chapter", -1);
+                String targetStr = args.optString("chapter", "").trim();
+                if (targetSeq <= 0 && !targetStr.isEmpty()) {
+                    String digits = targetStr.replaceAll("[^0-9]", "");
+                    if (!digits.isEmpty()) {
+                        try { targetSeq = Integer.parseInt(digits); } catch (NumberFormatException ignored) {}
+                    }
+                }
+
+                String matchedChId = null;
+                String shardId = "";
+                while (matchedChId == null) {
+                    JSONObject page = lib.listChapters(bm.book.optString("id", ""), shardId);
+                    if (page == null || !page.optBoolean("ok", false)) break;
+                    JSONArray chs = page.optJSONArray("chapters");
+                    if (chs != null) {
+                        for (int i = 0; i < chs.length(); i++) {
+                            JSONObject c = chs.optJSONObject(i);
+                            if (c == null) continue;
+                            if (targetSeq > 0 && c.optInt("seq", 0) == targetSeq) {
+                                matchedChId = c.optString("id", "");
+                                break;
+                            }
+                            if (!targetStr.isEmpty() && targetStr.equals(c.optString("title", "").trim())) {
+                                matchedChId = c.optString("id", "");
+                                break;
+                            }
+                        }
+                    }
+                    if (matchedChId != null || !page.optBoolean("hasMore", false)) break;
+                    shardId = page.optString("nextShardId", "");
+                    if (shardId.isEmpty()) break;
+                }
+
+                if (matchedChId == null || matchedChId.isEmpty()) {
+                    return new JSONObject().put("error",
+                            "在《" + bm.book.optString("title", "") + "》中未找到第 " + targetStr + " 章").toString();
+                }
+
+                JSONObject loaded = lib.loadChapter(matchedChId);
+                if (loaded == null || !loaded.optBoolean("ok", false) || loaded.optJSONObject("chapter") == null) {
+                    return new JSONObject().put("error", "读取章节内容失败").toString();
+                }
+                JSONObject ch = loaded.optJSONObject("chapter");
+                String title = ch.optString("title", "未命名");
+                int seq = ch.optInt("seq", targetSeq > 0 ? targetSeq : 0);
+                String content = ch.optString("content", "");
+                int words = WriterFileStore.countWords(content);
+                if (content.length() > READ_CHAPTER_MAX_CHARS) {
+                    int omitted = content.length() - READ_CHAPTER_MAX_CHARS;
+                    content = content.substring(0, READ_CHAPTER_MAX_CHARS) + "\n（以下省略 " + omitted + " 字）";
+                }
+
+                if (toolReadsOut != null) {
+                    toolReadsOut.put(new JSONObject()
+                            .put("bookTitle", bm.book.optString("title", ""))
+                            .put("seq", seq)
+                            .put("title", title)
+                            .put("words", words)
+                            .put("text", content));
+                }
+                return new JSONObject()
+                        .put("title", title)
+                        .put("words", words)
+                        .put("text", content)
+                        .toString();
+            }
+
+            return new JSONObject().put("error", "未知工具：" + toolName + "（仅支持 list_books / list_chapters / read_chapter）").toString();
+        } catch (Exception e) {
+            return "{\"error\":\"工具执行异常\"}";
+        }
+    }
+
+    private static final class BookMatch {
+        final JSONObject book;
+        final String error;
+
+        BookMatch(JSONObject book, String error) {
+            this.book = book;
+            this.error = error;
+        }
+    }
+
+    private static BookMatch matchBookByName(JSONArray books, String query) {
+        if (books == null || books.length() == 0) {
+            return new BookMatch(null, "书架当前为空");
+        }
+        String q = query == null ? "" : query.trim().replace("《", "").replace("》", "");
+        if (q.isEmpty()) {
+            return new BookMatch(null, "请提供书名");
+        }
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b != null && q.equals(b.optString("title", "").trim())) {
+                return new BookMatch(b, null);
+            }
+        }
+        List<JSONObject> subMatches = new ArrayList<>();
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b != null && b.optString("title", "").contains(q)) {
+                subMatches.add(b);
+            }
+        }
+        if (subMatches.size() == 1) {
+            return new BookMatch(subMatches.get(0), null);
+        }
+        if (subMatches.size() > 1) {
+            StringBuilder sb = new StringBuilder("有多本，请指定：");
+            for (int i = 0; i < subMatches.size() && i < 6; i++) {
+                if (i > 0) sb.append("、");
+                sb.append("《").append(subMatches.get(i).optString("title", "")).append("》");
+            }
+            return new BookMatch(null, sb.toString());
+        }
+        return new BookMatch(null, "未找到书名包含「" + q + "」的书");
+    }
+
+    private File chatSessionFile(String sessionId) {
+        String safe = AtomicFileOps.safeFileSegment(sessionId, "default");
+        return new File(chatDir, safe + ".json");
+    }
+
+    public JSONObject chatListSessions() {
+        synchronized (chatLock) {
+            ensureDirs();
+            List<JSONObject> list = new ArrayList<>();
+            File[] files = chatDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile() || !f.getName().endsWith(".json")) continue;
+                    AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(f, text -> {
+                        try {
+                            new JSONObject(text);
+                            return true;
+                        } catch (Exception e) {
+                            return false;
+                        }
+                    });
+                    if (rr.text == null) continue;
+                    try {
+                        JSONObject s = new JSONObject(rr.text);
+                        JSONObject sum = new JSONObject();
+                        sum.put("id", s.optString("id", f.getName().replace(".json", "")));
+                        sum.put("title", s.optString("title", "新对话"));
+                        sum.put("createdAt", s.optLong("createdAt", f.lastModified()));
+                        sum.put("updatedAt", s.optLong("updatedAt", f.lastModified()));
+                        JSONArray msgs = s.optJSONArray("messages");
+                        sum.put("messageCount", msgs == null ? 0 : msgs.length());
+                        list.add(sum);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            Collections.sort(list, new Comparator<JSONObject>() {
+                @Override
+                public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(b.optLong("updatedAt", 0), a.optLong("updatedAt", 0));
+                }
+            });
+            JSONArray arr = new JSONArray();
+            for (JSONObject s : list) arr.put(s);
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ok", true);
+                out.put("sessions", arr);
+            } catch (JSONException ignored) {
+            }
+            return out;
+        }
+    }
+
+    public JSONObject chatLoadSession(String sessionId) {
+        synchronized (chatLock) {
+            JSONObject out = new JSONObject();
+            File f = chatSessionFile(sessionId);
+            AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(f, text -> {
+                try {
+                    new JSONObject(text);
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            try {
+                if (rr.text == null) {
+                    out.put("ok", false);
+                    out.put("error", "not-found");
+                } else {
+                    out.put("ok", true);
+                    out.put("session", new JSONObject(rr.text));
+                }
+            } catch (JSONException ignored) {
+            }
+            return out;
+        }
+    }
+
+    public JSONObject chatSaveSession(JSONObject session) {
+        synchronized (chatLock) {
+            JSONObject out = new JSONObject();
+            if (session == null) {
+                try { out.put("ok", false); } catch (JSONException ignored) {}
+                return out;
+            }
+            try {
+                ensureDirs();
+                String id = session.optString("id", "").trim();
+                if (id.isEmpty()) id = "s_" + System.currentTimeMillis();
+                long now = System.currentTimeMillis();
+                JSONObject clean = new JSONObject();
+                clean.put("id", id);
+                clean.put("title", session.optString("title", "新对话"));
+                clean.put("createdAt", session.optLong("createdAt", now));
+                clean.put("updatedAt", session.optLong("updatedAt", now));
+                JSONArray msgs = session.optJSONArray("messages");
+                clean.put("messages", msgs != null ? msgs : new JSONArray());
+
+                AtomicFileOps.atomicWriteUtf8(chatSessionFile(id), clean.toString());
+                pruneOldChatSessions();
+
+                out.put("ok", true);
+                out.put("session", clean);
+                return out;
+            } catch (Exception e) {
+                AtomicFileOps.writeCrashLog(logRootDir, e);
+                try { out.put("ok", false); out.put("error", e.getMessage()); } catch (JSONException ignored) {}
+                return out;
+            }
+        }
+    }
+
+    public JSONObject chatDeleteSession(String sessionId) {
+        synchronized (chatLock) {
+            AtomicFileOps.deleteWithBak(chatSessionFile(sessionId));
+            JSONObject out = new JSONObject();
+            try { out.put("ok", true); } catch (JSONException ignored) {}
+            return out;
+        }
+    }
+
+    private void pruneOldChatSessions() {
+        JSONArray all = chatListSessions().optJSONArray("sessions");
+        if (all == null || all.length() <= MAX_CHAT_SESSIONS) return;
+        for (int i = MAX_CHAT_SESSIONS; i < all.length(); i++) {
+            JSONObject s = all.optJSONObject(i);
+            if (s != null) {
+                AtomicFileOps.deleteWithBak(chatSessionFile(s.optString("id", "")));
             }
         }
     }
