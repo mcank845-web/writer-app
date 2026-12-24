@@ -1359,7 +1359,9 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto' };
+  // v1.4.20 H4：backupWithMemory 默认开（备份带设定与伏笔），backupWithKey 默认关（备份不带 API Key）
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto',
+    backupWithMemory:true, backupWithKey:false };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -3813,9 +3815,33 @@
       cfg:S.cfg
     };
     // v1.4.17 H1：设定与伏笔也进备份（原生端由 Java 拼，这里是网页预览模式的等价实现）
-    p.memory=memBackupPayload();
+    // v1.4.20 H4：按「包含设定与伏笔」开关决定带不带
+    if(!(S.cfg && S.cfg.backupWithMemory===false)) p.memory=memBackupPayload();
     return p;
   }
+  // v1.4.20 H4：备份里带了 API Key 时，问一次再恢复（不静默覆盖现有的 key）
+  async function restoreAiKeyFromBackup(data){
+    if(!data || !data.ai) return false;
+    const k=String(data.ai.key||'').trim();
+    if(!k) return false;
+    const prov=String(data.ai.provider||'');
+    if(!confirm('这个备份里带了一把 API Key'+(prov?('（'+prov+'）'):'')+'，要恢复吗？')){
+      toast('已跳过 API Key 恢复（现有 Key 不变）');
+      return false;
+    }
+    const payload={ key:k };
+    if(data.ai.provider) payload.provider=data.ai.provider;
+    if(data.ai.protocol) payload.protocol=data.ai.protocol;
+    if(data.ai.baseUrl) payload.baseUrl=data.ai.baseUrl;
+    if(data.ai.model) payload.model=data.ai.model;
+    try{
+      const r=await bridgeCall('aiSetCfg', payload);
+      if(r && r.ok){ toast('已恢复 API Key'); return true; }
+      toast('API Key 没恢复成功，现有 Key 不变');
+    }catch(e){ toast('API Key 没恢复成功，现有 Key 不变'); }
+    return false;
+  }
+
   async function backup(){
     if(guardReadonly()) return;
     // v1.4.17 H1：备份要带上设定与伏笔，先确保记忆已载入
@@ -3973,7 +3999,8 @@
             return (oldId && keepIds.has(oldId)) ? oldId : null;
           });
         }
-                showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+data.chapters.length+' 章'
+        await restoreAiKeyFromBackup(data);
+        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+data.chapters.length+' 章'
           +(memStat ? ('\n设定 +'+memStat.items+' 条 / 伏笔 +'+memStat.threads+' 条') : ''));
         return;
       }
@@ -4121,7 +4148,8 @@
           return null;
         });
       }
-      
+      await restoreAiKeyFromBackup(data);
+
       S.migrationDone=true; S.migrationSkipped=false;
       await sPut('meta',{k:'migrationDone',v:true});
       await sPut('meta',{k:'migrationSkipped',v:false});
@@ -4449,11 +4477,14 @@
         '<div class="set-row"><label>工作区</label><span id="setWsState" style="flex:1;color:'+(X.wsConnected?'var(--ok)':'var(--sub)')+';overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(wsText)+'</span>'+
           '<button id="setWsReauth">重新授权</button></div>'+
         '<div class="set-row"><label>备份</label><span style="flex:1;color:var(--sub)">导出书架全量备份</span><button id="setBakNow">立即备份</button></div>'+
+        '<div class="set-row"><label>备份内容</label><span style="flex:1;color:var(--fg)">'+
+          '<label style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><input id="setBakMem" type="checkbox">包含设定与伏笔</label>'+
+          '<label style="display:inline-flex;align-items:center;gap:6px"><input id="setBakKey" type="checkbox">包含 API Key（换设备时再开）</label></span></div>'+
         '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.19（10419）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.20（10420）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4642,6 +4673,21 @@
       S.cfg.autoBackup = !!this.checked;
       saveCfg();
       toast(this.checked ? '已开启每日自动备份' : '已关闭自动备份');
+    });
+    // v1.4.20 H4：备份内容开关
+    const bakMemIn = setBodyEl.querySelector('#setBakMem');
+    const bakKeyIn = setBodyEl.querySelector('#setBakKey');
+    bakMemIn.checked = !(S.cfg && S.cfg.backupWithMemory === false);
+    bakKeyIn.checked = !!(S.cfg && S.cfg.backupWithKey === true);
+    bakMemIn.addEventListener('change', function(){
+      S.cfg.backupWithMemory = !!this.checked;
+      saveCfg();
+      toast(this.checked ? '备份将包含设定与伏笔' : '备份不再包含设定与伏笔');
+    });
+    bakKeyIn.addEventListener('change', function(){
+      S.cfg.backupWithKey = !!this.checked;
+      saveCfg();
+      toast(this.checked ? '备份将包含 API Key（备份文件别外传）' : '备份不再包含 API Key');
     });
     function syncBoxInputs(){
       const cur=boxSize();

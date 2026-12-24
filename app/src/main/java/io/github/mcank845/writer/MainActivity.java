@@ -755,6 +755,26 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /**
+     * v1.4.20 H4：组装备份 JSON。
+     * · 设定与伏笔：按设置页「包含设定与伏笔」开关（默认开）；
+     * · API Key：按设置页「包含 API Key」开关（默认关）。开关关着时 JSON 里绝不会有 key。
+     */
+    private String buildBackupJsonWithOptions() throws org.json.JSONException {
+        String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
+        JSONObject cfg = store.getCfgObject();
+        boolean withKey = (cfg != null) && cfg.optBoolean("backupWithKey", false);
+        if (!withKey) return jsonText;
+        JSONObject ai = aiService.aiBackupPayload();
+        if (ai == null) return jsonText;
+        if (ai.optString("key", "").isEmpty()) return jsonText;
+        JSONObject out = new JSONObject(jsonText);
+        out.put("ai", ai);
+        org.json.JSONArray chs = out.optJSONArray("chapters");
+        int n = (chs == null) ? 0 : chs.length();
+        return n > 1000 ? out.toString() : out.toString(1);
+    }
+
     private void handleDownloadExport(int reqId, String name, String mime, byte[] bytes) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -1085,7 +1105,7 @@ public final class MainActivity extends Activity {
                         }
                         case "backupDownload": {
                             String name = p.optString("name", "码字库备份.json");
-                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
+                            String jsonText = buildBackupJsonWithOptions();
                             byte[] bytes = jsonText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                             handleDownloadExport(reqId, name, "application/json", bytes);
                             break;
@@ -1221,7 +1241,7 @@ public final class MainActivity extends Activity {
                                 sendJsResult(reqId, true, out);
                                 break;
                             }
-                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
+                            String jsonText = buildBackupJsonWithOptions();
                             JSONObject wRes = SafWorkspaceHelper.writeWorkspaceTextFile(
                                     MainActivity.this,
                                     SafWorkspaceHelper.BACKUP_SUBDIR,

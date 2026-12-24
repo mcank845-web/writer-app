@@ -2640,6 +2640,15 @@ public final class WriterFileStore {
         }
     }
 
+    /**
+     * v1.4.20 H4：取当前设置（index.json 的 meta.cfg），给备份开关用。
+     */
+    public synchronized JSONObject getCfgObject() {
+        JSONObject meta = indexState.optJSONObject("meta");
+        if (meta == null) return null;
+        return meta.optJSONObject("cfg");
+    }
+
     public synchronized String buildDailyBackupJson(long nowMs) throws JSONException {
         JSONObject out = new JSONObject();
         out.put("app", "写作台");
@@ -2654,11 +2663,16 @@ public final class WriterFileStore {
             out.put("cfg", meta.opt("cfg"));
         }
         // v1.4.17 H1：设定与伏笔一起进备份（原始文本，格式与 files/memory/ 一致）
-        JSONObject mem = new JSONObject();
-        mem.put("categories", readMemoryRaw("categories"));
-        mem.put("items", readMemoryRaw("items"));
-        mem.put("threads", readMemoryRaw("threads"));
-        out.put("memory", mem);
+        // v1.4.20 H4：按设置页「包含设定与伏笔」开关决定带不带（默认带）
+        JSONObject cfgObj = (meta != null) ? meta.optJSONObject("cfg") : null;
+        boolean withMemory = (cfgObj == null) || cfgObj.optBoolean("backupWithMemory", true);
+        if (withMemory) {
+            JSONObject mem = new JSONObject();
+            mem.put("categories", readMemoryRaw("categories"));
+            mem.put("items", readMemoryRaw("items"));
+            mem.put("threads", readMemoryRaw("threads"));
+            out.put("memory", mem);
+        }
         return chs.length() > 1000 ? out.toString() : out.toString(1);
     }
 

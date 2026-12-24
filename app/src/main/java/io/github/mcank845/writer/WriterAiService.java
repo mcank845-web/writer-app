@@ -508,6 +508,31 @@ public final class WriterAiService {
         }
     }
 
+    /**
+     * v1.4.20 H4：备份用的 AI 配置（provider / baseUrl / model / key）。
+     * 只有用户在设置里明确打开「包含 API Key」时，调用方才会把它塞进备份 JSON；
+     * 开关关着的时候，这段代码根本不会被调用。
+     */
+    public JSONObject aiBackupPayload() {
+        JSONObject out = new JSONObject();
+        synchronized (aiLock) {
+            try {
+                JSONObject cfg = readCfgObject();
+                out.put("key", readKey());
+                out.put("provider", cfg.optString("provider", DEFAULT_PROVIDER));
+                out.put("protocol", cfg.optString("protocol", "openai"));
+                out.put("baseUrl", cfg.optString("baseUrl", DEFAULT_BASE_URL));
+                out.put("model", cfg.optString("model", DEFAULT_MODEL));
+            } catch (Exception e) {
+                try {
+                    out.put("key", "");
+                } catch (JSONException ignored) {
+                }
+            }
+        }
+        return out;
+    }
+
     /** 模型发现（失败不崩，自动回填厂商内置常用模型清单）。 */
     public JSONObject aiListModels(JSONObject payload) {
         AiCfg cfg = toAiCfg(readCfgObject(), payload);
