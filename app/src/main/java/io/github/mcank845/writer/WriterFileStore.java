@@ -33,6 +33,12 @@ public final class WriterFileStore {
     public static final long MAX_ROLLBACK_BYTES = 2L * 1024L * 1024L;
     public static final int SHARD_SIZE = 1000;
     public static final long RECYCLE_TTL_MS = 30L * 24L * 3600L * 1000L;
+    /** v1.4.0 P1-2：每章最多留 10 份保存快照。 */
+    public static final int SNAPSHOT_KEEP = 10;
+    /** v1.4.0 P0-2：单张插图落盘上限 8 MB，超了先压缩再存。 */
+    public static final long IMAGE_MAX_BYTES = 8L * 1024L * 1024L;
+    /** 插图只认这些扩展名（按实际编码挑一个，不改内容）。 */
+    public static final String[] IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"};
 
     private final File rootDir;
     private final File indexFile;
@@ -42,6 +48,9 @@ public final class WriterFileStore {
     private final File metaDir;
     private final File pendingFile;
     private final File rollbackFile;
+    private final File snapshotsDir;
+    /** v1.4.0 P0-2：插图独立目录，章节 JSON 里只有引用标记，绝不塞图片本体。 */
+    private final File imagesDir;
 
     private JSONObject indexState;
     private boolean readonly = false;
@@ -60,6 +69,8 @@ public final class WriterFileStore {
         this.metaDir = new File(dataRootDir, "meta");
         this.pendingFile = new File(dataRootDir, "pending.json");
         this.rollbackFile = new File(dataRootDir, "rollback.json");
+        this.snapshotsDir = new File(dataRootDir, "snapshots");
+        this.imagesDir = new File(dataRootDir, "images");
         ensureLoaded();
     }
 
@@ -1301,6 +1312,247 @@ public final class WriterFileStore {
         return out;
     }
 
+    // ================= v1.4.0 P1-2：保存箱（每章最多 10 份快照） =================
+    // 落盘布局：snapshots/<chapterId>/<13位毫秒时间戳>[-序号].json
+    // 每个文件只装这一章的完整正文 + 该章元信息，绝不写全书全量。
+
+    private File snapshotDirOf(String chapterId) {
+        return new File(snapshotsDir, AtomicFileOps.safeFileSegment(chapterId, "unknown"));
+    }
+
+    private static long snapshotAtOf(File f) {
+        String name = f.getName();
+        int dash = name.indexOf('-');
+        String base = dash > 0 ? name.substring(0, dash) : name;
+        try {
+            return Long.parseLong(base);
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    /** 按时间戳倒序（新的在前）；同毫秒按文件名倒序。 */
+    private File[] listSnapshotFiles(String chapterId) {
+        File dir = snapshotDirOf(chapterId);
+        if (!dir.exists() || !dir.isDirectory()) return new File[0];
+        File[] raw = dir.listFiles((d, name) -> name.endsWith(".json"));
+        if (raw == null) return new File[0];
+        List<File> list = new ArrayList<>();
+        for (File f : raw) {
+            if (f.isFile()) list.add(f);
+        }
+        Collections.sort(list, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                long x = snapshotAtOf(a);
+                long y = snapshotAtOf(b);
+                if (x != y) return Long.compare(y, x);
+                return b.getName().compareTo(a.getName());
+            }
+        });
+        return list.toArray(new File[0]);
+    }
+
+    private boolean isSafeSnapshotName(String name) {
+        return name != null && name.matches("^[0-9]{13}(-[0-9]{1,6})?\\.json$");
+    }
+
+    /** 读单个快照；主文件坏了自动退 .bak。结构不对（缺 content / chapterId 不符）一律当损坏。 */
+    private JSONObject tryReadSnapshot(File f, String chapterId) {
+        if (f == null || !f.exists() || !f.isFile()) return null;
+        try {
+            String text = AtomicFileOps.stripUtf8Bom(new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8));
+            JSONObject o = new JSONObject(text);
+            if (!chapterId.equals(o.optString("chapterId", ""))) return null;
+            Object body = o.opt("content");
+            if (!(body instanceof String)) return null;
+            return o;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private JSONObject readSnapshotFile(File f, String chapterId) {
+        JSONObject o = tryReadSnapshot(f, chapterId);
+        if (o != null) return o;
+        File bak = new File(f.getParentFile(), f.getName() + ".bak");
+        return tryReadSnapshot(bak, chapterId);
+    }
+
+    /** 写一份快照，写成功后再裁到 10 份。返回 ok/name/kept。 */
+    public synchronized JSONObject snapSave(JSONObject in) {
+        JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止写入快照");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        String chapterId = in == null ? "" : in.optString("chapterId", "");
+        if (chapterId.isEmpty()) {
+            try {
+                res.put("ok", false);
+                res.put("msg", "chapterId 为空");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        long at = System.currentTimeMillis();
+        try {
+            String content = in.optString("content", "");
+            JSONObject snap = new JSONObject();
+            snap.put("v", 1);
+            snap.put("chapterId", chapterId);
+            snap.put("bookId", in.optString("bookId", ""));
+            snap.put("title", in.optString("title", ""));
+            snap.put("status", in.optString("status", "draft"));
+            snap.put("words", in.has("words") ? in.optInt("words", countWords(content)) : countWords(content));
+            snap.put("at", at);
+            snap.put("content", content);
+
+            File dir = snapshotDirOf(chapterId);
+            AtomicFileOps.ensureDir(dir);
+            File target = new File(dir, String.format(Locale.US, "%013d", at) + ".json");
+            int seq = 1;
+            while (target.exists()) {
+                target = new File(dir, String.format(Locale.US, "%013d", at) + "-" + seq + ".json");
+                seq++;
+            }
+            AtomicFileOps.atomicWriteUtf8(target, snap.toString());
+            int kept = pruneSnapshots(chapterId);
+            res.put("ok", true);
+            res.put("name", target.getName());
+            res.put("at", at);
+            res.put("kept", kept);
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage() == null ? "快照写入失败" : e.getMessage());
+            } catch (JSONException ignored) {
+            }
+        }
+        return res;
+    }
+
+    private int pruneSnapshots(String chapterId) {
+        File[] files = listSnapshotFiles(chapterId);
+        int kept = 0;
+        for (File f : files) {
+            if (kept < SNAPSHOT_KEEP) {
+                kept++;
+                continue;
+            }
+            AtomicFileOps.deleteWithBak(f);
+        }
+        return Math.min(kept, SNAPSHOT_KEEP);
+    }
+
+    public synchronized JSONObject snapCount(String chapterId) {
+        JSONObject res = new JSONObject();
+        try {
+            res.put("ok", true);
+            res.put("count", chapterId == null || chapterId.isEmpty() ? 0 : listSnapshotFiles(chapterId).length);
+            res.put("cap", SNAPSHOT_KEEP);
+        } catch (JSONException ignored) {
+        }
+        return res;
+    }
+
+    public synchronized JSONObject snapList(String chapterId) {
+        JSONObject res = new JSONObject();
+        JSONArray items = new JSONArray();
+        try {
+            if (chapterId != null && !chapterId.isEmpty()) {
+                for (File f : listSnapshotFiles(chapterId)) {
+                    JSONObject item = new JSONObject();
+                    item.put("name", f.getName());
+                    item.put("at", snapshotAtOf(f));
+                    item.put("bytes", f.length());
+                    JSONObject snap = readSnapshotFile(f, chapterId);
+                    if (snap == null) {
+                        item.put("ok", false);
+                    } else {
+                        item.put("ok", true);
+                        item.put("words", snap.optInt("words", 0));
+                        item.put("title", snap.optString("title", ""));
+                        item.put("status", snap.optString("status", "draft"));
+                    }
+                    items.put(item);
+                }
+            }
+            res.put("ok", true);
+            res.put("items", items);
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage());
+            } catch (JSONException ignored) {
+            }
+        }
+        return res;
+    }
+
+    /** 单份快照正文读取。损坏就明确返回 ok=false，绝不返回半截内容让上层误覆盖。 */
+    public synchronized JSONObject snapRead(String chapterId, String name) {
+        JSONObject res = new JSONObject();
+        try {
+            if (chapterId == null || chapterId.isEmpty() || !isSafeSnapshotName(name)) {
+                res.put("ok", false);
+                res.put("msg", "快照名不合法");
+                return res;
+            }
+            File f = new File(snapshotDirOf(chapterId), name);
+            if (!f.exists()) {
+                res.put("ok", false);
+                res.put("msg", "快照不存在（可能已被自动清理）");
+                return res;
+            }
+            JSONObject snap = readSnapshotFile(f, chapterId);
+            if (snap == null) {
+                res.put("ok", false);
+                res.put("msg", "快照文件损坏");
+                return res;
+            }
+            res.put("ok", true);
+            res.put("name", name);
+            res.put("at", snap.optLong("at", snapshotAtOf(f)));
+            res.put("title", snap.optString("title", ""));
+            res.put("status", snap.optString("status", "draft"));
+            res.put("words", snap.optInt("words", 0));
+            res.put("content", snap.optString("content", ""));
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage());
+            } catch (JSONException ignored) {
+            }
+        }
+        return res;
+    }
+
+    /** 彻底删除某章时连带清掉它的快照目录。 */
+    public synchronized void purgeSnapshotsForChapter(String chapterId) {
+        if (readonly || chapterId == null || chapterId.isEmpty()) return;
+        File dir = snapshotDirOf(chapterId);
+        if (!dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) {
+                    File[] sub = f.listFiles();
+                    if (sub != null) for (File s : sub) AtomicFileOps.deleteWithBak(s);
+                }
+                AtomicFileOps.deleteWithBak(f);
+            }
+        }
+        if (!dir.delete()) {
+            AtomicFileOps.writeWarnLog(rootDir, "SNAPSHOT_PURGE", "快照目录未能删除: " + dir.getAbsolutePath());
+        }
+    }
+
     public synchronized JSONObject sGet(String store, String key) throws JSONException {
         if ("meta".equals(store)) {
             JSONObject meta = indexState.optJSONObject("meta");
@@ -2278,6 +2530,7 @@ public final class WriterFileStore {
                                             String cid = cm.optString("id", "");
                                             chapterShardCache.remove(cid);
                                             AtomicFileOps.deleteWithBak(chapterFile(cid));
+                                            purgeSnapshotsForChapter(cid);
                                         }
                                     }
                                 }
@@ -2324,6 +2577,7 @@ public final class WriterFileStore {
                 }
                 chapterShardCache.remove(id);
                 AtomicFileOps.deleteWithBak(chapterFile(id));
+                purgeSnapshotsForChapter(id);
                 saveIndex(true);
             }
             res.put("ok", true);
@@ -2381,5 +2635,133 @@ public final class WriterFileStore {
             saveIndex(false);
         } catch (Exception ignored) {
         }
+    }
+
+    // ---------------- v1.4.0 P0-2：行内插图（独立 images/ 目录，章节 JSON 只存引用） ----------------
+
+    /** 图片 id 走白名单：只允许 uuid 那种字母数字下划线短横，挡掉路径穿越。 */
+    public static boolean isSafeImageId(String id) {
+        if (id == null) return false;
+        String v = id.trim();
+        if (v.length() < 6 || v.length() > 64) return false;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** 按 id 找现有图片文件（扩展名在落盘时定，读取时逐个试）。找不到返回 null。 */
+    public synchronized File imageFile(String id) {
+        if (!isSafeImageId(id)) return null;
+        for (String ext : IMAGE_EXTS) {
+            File f = new File(imagesDir, id.trim() + ext);
+            if (f.exists() && f.isFile()) return f;
+        }
+        return null;
+    }
+
+    /**
+     * 落盘一张图：原子写 + 判长度，失败返回 ok=false（不抛异常，调用方必须判返回值）。
+     * ext 只接受 IMAGE_EXTS 里的值，其它一律按 .jpg 处理。
+     */
+    public synchronized JSONObject saveImage(String id, String ext, byte[] bytes) {
+        JSONObject out = new JSONObject();
+        try {
+            if (!isSafeImageId(id)) {
+                out.put("ok", false);
+                out.put("msg", "图片 id 不合法");
+                return out;
+            }
+            if (bytes == null || bytes.length == 0) {
+                out.put("ok", false);
+                out.put("msg", "图片内容为空");
+                return out;
+            }
+            String useExt = ".jpg";
+            if (ext != null) {
+                for (String e : IMAGE_EXTS) {
+                    if (e.equalsIgnoreCase(ext.trim())) {
+                        useExt = e;
+                        break;
+                    }
+                }
+            }
+            AtomicFileOps.ensureDir(imagesDir);
+            File target = new File(imagesDir, id.trim() + useExt);
+            AtomicFileOps.writeSyncedBytes(target, bytes);
+            if (!target.isFile() || target.length() != bytes.length) {
+                out.put("ok", false);
+                out.put("msg", "图片写入不完整");
+                return out;
+            }
+            out.put("ok", true);
+            out.put("id", id.trim());
+            out.put("ext", useExt);
+            out.put("bytes", target.length());
+            return out;
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
+    /** 删一张图：判 File.delete() 返回值（R5）。不存在也算成功（幂等）。 */
+    public synchronized JSONObject deleteImage(String id) {
+        JSONObject out = new JSONObject();
+        try {
+            File f = imageFile(id);
+            if (f == null) {
+                out.put("ok", true);
+                out.put("deleted", false);
+                return out;
+            }
+            if (!f.delete()) {
+                out.put("ok", false);
+                out.put("msg", "图片删除失败（文件被占用或没有权限）");
+                return out;
+            }
+            out.put("ok", true);
+            out.put("deleted", true);
+            return out;
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
+    /** 一批图一起删，返回成功张数与失败张数，不抛异常。 */
+    public synchronized JSONObject deleteImages(List<String> ids) {
+        JSONObject out = new JSONObject();
+        int okCount = 0;
+        int failCount = 0;
+        try {
+            if (ids != null) {
+                for (String id : ids) {
+                    if (deleteImage(id).optBoolean("ok", false)) okCount++;
+                    else failCount++;
+                }
+            }
+            out.put("ok", failCount == 0);
+            out.put("okCount", okCount);
+            out.put("failCount", failCount);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 }

@@ -7,11 +7,15 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +27,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -33,9 +38,18 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -51,6 +65,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_PICK_WORKSPACE = 1002;
     private static final int REQ_LEGACY_WRITE_PERM = 1003;
+    private static final int REQ_PICK_IMAGE = 1004;
 
     private final ExecutorService serialIo = Executors.newSingleThreadExecutor();
     private final ExecutorService aiNetExecutor = Executors.newSingleThreadExecutor();
@@ -61,6 +76,7 @@ public final class MainActivity extends Activity {
 
     private ValueCallback<Uri[]> pendingFileChooserCb;
     private int pendingTreeReqId = -1;
+    private int pendingImageReqId = -1;
     private int pendingDownloadReqId = -1;
     private JSONObject pendingDownloadPayload;
     private long lastBackPressMs = 0L;
@@ -104,6 +120,38 @@ public final class MainActivity extends Activity {
                 // 只允许本地资源页面；不放行外部在线跳转
                 Uri u = request.getUrl();
                 return u == null || !"file".equalsIgnoreCase(u.getScheme());
+            }
+
+            /**
+             * v1.4.0 P0-2：插图专用取图通路。
+             * 网页里写 https://writer.local/img/<id>，这里直接把 images/<id>.* 以流回给 WebView，
+             * 大图不过 base64、不进内存中转，避免 OOM。
+             */
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri u = request == null ? null : request.getUrl();
+                String path = u == null ? null : u.getPath();
+                if (u != null && "writer.local".equals(u.getHost()) && path != null && path.startsWith("/img/")) {
+                    String id = path.substring("/img/".length());
+                    File f = store.imageFile(id);
+                    if (f == null || !f.isFile()) {
+                        return emptyResource("图片不存在: " + id);
+                    }
+                    try {
+                        WebResourceResponse resp = new WebResourceResponse(
+                                imageMimeOf(f.getName()),
+                                null,
+                                new FileInputStream(f)
+                        );
+                        Map<String, String> hdr = new HashMap<>();
+                        hdr.put("Cache-Control", "public, max-age=31536000, immutable");
+                        resp.setResponseHeaders(hdr);
+                        return resp;
+                    } catch (Throwable t) {
+                        return emptyResource("图片读取失败: " + id);
+                    }
+                }
+                return super.shouldInterceptRequest(view, request);
             }
 
             @Override
@@ -307,6 +355,20 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (requestCode == REQ_PICK_IMAGE) {
+            int reqId = pendingImageReqId;
+            pendingImageReqId = -1;
+            if (reqId < 0) return;
+            Uri uri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (uri == null) {
+                sendJsResult(reqId, true, imageFail("已取消选图", true));
+                return;
+            }
+            // 解码/压缩/落盘都在 IO 线程，主线程只负责拉起选图器
+            serialIo.execute(() -> sendJsResult(reqId, true, importImageUri(uri)));
+            return;
+        }
+
         if (requestCode == REQ_PICK_WORKSPACE) {
             int reqId = pendingTreeReqId;
             pendingTreeReqId = -1;
@@ -429,6 +491,222 @@ public final class MainActivity extends Activity {
         return escapeJsText(JSONObject.quote(s == null ? "" : s));
     }
 
+    // ---------------- v1.4.0 P0-2：行内插图 ----------------
+
+    private static WebResourceResponse emptyResource(String note) {
+        return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static String imageMimeOf(String fileName) {
+        String n = fileName == null ? "" : fileName.toLowerCase();
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".webp")) return "image/webp";
+        if (n.endsWith(".gif")) return "image/gif";
+        return "image/jpeg";
+    }
+
+    private static JSONObject imageFail(String msg, boolean cancel) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            out.put("msg", msg == null ? "选图失败" : msg);
+            if (cancel) out.put("cancel", true);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    /** 从 content:// 读原始字节，硬上限 32 MB，超了直接拒绝（不读到内存爆炸）。 */
+    private byte[] readUriBytes(Uri uri, int hardLimit) throws Exception {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new IllegalStateException("无法读取这张图片");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(64 * 1024);
+            byte[] buf = new byte[8192];
+            int n;
+            int total = 0;
+            while ((n = is.read(buf)) >= 0) {
+                total += n;
+                if (total > hardLimit) throw new IllegalStateException("图片超过 " + (hardLimit / (1024 * 1024)) + " MB，拒绝导入");
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
+    }
+
+    private Bitmap decodeFullBitmap(byte[] raw) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                ImageDecoder.Source src = ImageDecoder.createSource(ByteBuffer.wrap(raw));
+                return ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
+                    decoder.setTargetSampleSize(1);
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+            } catch (Throwable ignored) {
+                // 落到 BitmapFactory 兜底
+            }
+        }
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+    }
+
+    /** 超过 8 MB 才走压缩：降分辨率 + 降质量，直到落进 8 MB 以内。dims[0]/dims[1] 回填像素尺寸。 */
+    private byte[] compressToJpegUnderLimit(byte[] raw, int[] dims) throws Exception {
+        Bitmap bmp = decodeFullBitmap(raw);
+        if (bmp == null) throw new IllegalStateException("这张图读不出来（格式不支持）");
+        int maxSide = 2000;
+        Bitmap cur = bmp;
+        try {
+            for (int round = 0; round < 4; round++) {
+                int longSide = Math.max(cur.getWidth(), cur.getHeight());
+                Bitmap work = cur;
+                if (longSide > maxSide) {
+                    float s = ((float) maxSide) / longSide;
+                    int nw = Math.max(1, Math.round(cur.getWidth() * s));
+                    int nh = Math.max(1, Math.round(cur.getHeight() * s));
+                    work = Bitmap.createScaledBitmap(cur, nw, nh, true);
+                }
+                for (int q = 85; q >= 55; q -= 10) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    work.compress(Bitmap.CompressFormat.JPEG, q, bos);
+                    byte[] data = bos.toByteArray();
+                    if (data.length <= WriterFileStore.IMAGE_MAX_BYTES) {
+                        dims[0] = work.getWidth();
+                        dims[1] = work.getHeight();
+                        return data;
+                    }
+                }
+                maxSide = Math.max(600, maxSide * 3 / 4);
+            }
+        } finally {
+            try {
+                if (cur != bmp) cur.recycle();
+                bmp.recycle();
+            } catch (Throwable ignored) {
+            }
+        }
+        throw new IllegalStateException("这张图压缩后仍然超过 8 MB");
+    }
+
+    /** 选完图立刻落盘成 images/<uuid>.<ext>，只把 id 与尺寸回给网页；图片本体永远不过桥。 */
+    private JSONObject importImageUri(Uri uri) {
+        JSONObject out = new JSONObject();
+        String id = UUID.randomUUID().toString();
+        try {
+            String mime = null;
+            try {
+                mime = getContentResolver().getType(uri);
+            } catch (Exception ignored) {
+            }
+            String ext = ".jpg";
+            if (mime != null && mime.startsWith("image/")) {
+                String sub = mime.substring("image/".length()).toLowerCase();
+                if ("png".equals(sub)) ext = ".png";
+                else if ("webp".equals(sub)) ext = ".webp";
+                else if ("gif".equals(sub)) ext = ".gif";
+                else if ("jpeg".equals(sub) || "jpg".equals(sub)) ext = ".jpg";
+            }
+
+            byte[] raw = readUriBytes(uri, (int) (WriterFileStore.IMAGE_MAX_BYTES * 4));
+            int w = 0, h = 0;
+            boolean compressed = false;
+            byte[] data = raw;
+
+            if (raw.length > WriterFileStore.IMAGE_MAX_BYTES) {
+                int[] dims = new int[2];
+                data = compressToJpegUnderLimit(raw, dims);
+                w = dims[0];
+                h = dims[1];
+                ext = ".jpg";
+                compressed = true;
+            } else {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(raw, 0, raw.length, o);
+                w = o.outWidth;
+                h = o.outHeight;
+                if (w <= 0 || h <= 0) throw new IllegalStateException("这张图读不出来（格式不支持）");
+            }
+
+            JSONObject saved = store.saveImage(id, ext, data);
+            if (!saved.optBoolean("ok", false)) {
+                out.put("ok", false);
+                out.put("msg", saved.optString("msg", "图片写入失败"));
+                return out;
+            }
+            out.put("ok", true);
+            out.put("id", id);
+            out.put("ext", saved.optString("ext", ext));
+            out.put("w", w);
+            out.put("h", h);
+            out.put("bytes", saved.optLong("bytes", data.length));
+            out.put("compressed", compressed);
+            return out;
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
+    /** 导出时把正文引用的图一起搬到目标目录旁边（工作区 <书>/images 或 Download/<书>/images）。 */
+    private JSONObject exportImages(String dest, String bookFolder, JSONArray ids) {
+        JSONObject out = new JSONObject();
+        int okCount = 0;
+        int failCount = 0;
+        JSONArray failed = new JSONArray();
+        try {
+            if (ids != null) {
+                for (int i = 0; i < ids.length(); i++) {
+                    String id = ids.optString(i, "");
+                    File f = store.imageFile(id);
+                    if (f == null || !f.isFile()) {
+                        failCount++;
+                        failed.put(id);
+                        continue;
+                    }
+                    byte[] bytes;
+                    try {
+                        bytes = AtomicFileOps.readAllBytes(f);
+                    } catch (Exception e) {
+                        failCount++;
+                        failed.put(id);
+                        continue;
+                    }
+                    String mime = imageMimeOf(f.getName());
+                    String name = f.getName();
+                    JSONObject r;
+                    if ("download".equals(dest)) {
+                        r = SafWorkspaceHelper.exportToDownloadsInFolder(this, bookFolder + "/images", name, mime, bytes);
+                    } else {
+                        r = SafWorkspaceHelper.writeWorkspaceBytesFile(this, bookFolder + "/images", name, mime, bytes);
+                    }
+                    if (r.optBoolean("ok", false)) okCount++;
+                    else {
+                        failCount++;
+                        failed.put(id);
+                    }
+                }
+            }
+            out.put("ok", failCount == 0 && okCount > 0);
+            out.put("okCount", okCount);
+            out.put("failCount", failCount);
+            out.put("failed", failed);
+            out.put("dest", dest);
+            return out;
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
     private void sendAiChunk(String reqId, String delta) {
         if (webView == null || delta == null || delta.isEmpty()) return;
         final String script = "window.__aiChunk && window.__aiChunk(" + jsQuote(reqId) + "," + jsQuote(delta) + ")";
@@ -531,6 +809,33 @@ public final class MainActivity extends Activity {
                     } catch (Exception e) {
                         pendingTreeReqId = -1;
                         sendJsResult(reqId, false, "无法打开系统目录选择器");
+                    }
+                });
+                return;
+            }
+
+            if ("pickImage".equals(op)) {
+                runOnUiThread(() -> {
+                    if (pendingImageReqId >= 0) {
+                        sendJsResult(reqId, true, imageFail("已有进行中的选图请求", false));
+                        return;
+                    }
+                    pendingImageReqId = reqId;
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("image/*");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivityForResult(intent, REQ_PICK_IMAGE);
+                    } catch (Exception e) {
+                        try {
+                            Intent pick = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+                            pick.setType("image/*");
+                            startActivityForResult(pick, REQ_PICK_IMAGE);
+                        } catch (Exception e2) {
+                            pendingImageReqId = -1;
+                            sendJsResult(reqId, true, imageFail("无法打开系统选图器", false));
+                        }
                     }
                 });
                 return;
@@ -777,6 +1082,24 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, res);
                             break;
                         }
+                        case "snapshotSave": {
+                            sendJsResult(reqId, true, store.snapSave(p));                            break;
+                        }
+                        case "snapshotCount": {
+                            sendJsResult(reqId, true, store.snapCount(p.optString("chapterId", "")));
+                            break;
+                        }
+                        case "snapshotList": {
+                            sendJsResult(reqId, true, store.snapList(p.optString("chapterId", "")));
+                            break;
+                        }
+                        case "snapshotRead": {
+                            sendJsResult(reqId, true, store.snapRead(
+                                    p.optString("chapterId", ""),
+                                    p.optString("name", "")
+                            ));
+                            break;
+                        }
                         case "replaceLibrary": {
                             JSONObject res = store.replaceLibrary(
                                     p.getJSONArray("books"),
@@ -805,6 +1128,19 @@ public final class MainActivity extends Activity {
                             JSONObject ok = new JSONObject();
                             ok.put("ok", true);
                             sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "deleteImage": {
+                            // R5：删除结果一律判返回值，失败要把原因带回前端
+                            sendJsResult(reqId, true, store.deleteImage(p.optString("id", "")));
+                            break;
+                        }
+                        case "exportImages": {
+                            sendJsResult(reqId, true, exportImages(
+                                    p.optString("dest", "workspace"),
+                                    p.optString("bookFolder", "《未命名》"),
+                                    p.optJSONArray("ids")
+                            ));
                             break;
                         }
                         case "writeWorkspace": {

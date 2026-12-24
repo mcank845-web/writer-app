@@ -39,9 +39,40 @@
   button.ghost{opacity:.45}
   button:disabled{opacity:.28}
   #btnUndo,#btnRedo{min-width:2.1em;font-size:17px;line-height:1}
+  /* v1.4.0 P1-1：手动保存按钮。常态描边强调，成功一闪绿、失败一闪红，闪完回常态 */
+  #btnSave{color:var(--acc);border-color:var(--acc);font-weight:600;min-width:3.4em}
+  #btnSave.ok{color:#fff;background:var(--ok);border-color:var(--ok)}
+  #btnSave.err{color:#fff;background:var(--danger);border-color:var(--danger)}
+  #btnSave.ok:disabled,#btnSave.err:disabled{opacity:1}
+  /* v1.4.0 P1-2：保存箱入口只在章节最顶端（标题下），不进段落 */
+  .snapbar{margin-top:2px}
+  #snapEntry{display:inline-block;font-size:12px;line-height:1.2;color:var(--sub);background:var(--card);
+    border:1px solid var(--bd);border-radius:999px;padding:2px 9px;cursor:pointer;user-select:none}
+  #snapEntry.on{color:var(--acc);border-color:var(--acc)}
+  .snap-preview{max-height:52vh;overflow:auto;-webkit-overflow-scrolling:touch;white-space:pre-wrap;word-break:break-word;
+    font-size:14px;line-height:1.7;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:10px;
+    padding:10px 12px;margin:6px 0 2px;text-align:left}
+  /* v1.4.0 P1-3：定稿箱三层嵌套（草稿箱 → 定稿箱 → 保存箱），靠缩进 + 面包屑表达层级 */
+  .sheet .fbox-crumb{flex:none;font-size:12px;color:var(--sub);padding:0 2px 8px;text-align:center}
+  .fbox-tree{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:2px}
+  .sheet .fbox-row{display:flex;align-items:center;gap:10px;width:auto;margin:6px 0;padding:10px 12px;
+    border:1px solid var(--bd);border-radius:10px;background:var(--card);text-align:left;
+    font-size:14px;color:var(--fg)}
+  .sheet .fbox-row.lv2{margin-left:18px}
+  .sheet .fbox-row.lv3{margin-left:36px}
+  .fbox-row .fbox-name{font-weight:600;flex:none}
+  .fbox-row .fbox-meta{flex:1 1 auto;min-width:0;font-size:12px;color:var(--sub);text-align:right}
+  .sheet .fbox-row.cur{border-color:var(--acc);box-shadow:inset 3px 0 0 var(--acc)}
+  .fbox-state{flex:none;font-size:13px;color:var(--sub);padding:8px 2px 0;text-align:center}
   button.danger{color:var(--danger);border-color:rgba(179,38,30,.35)}
   #stat{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px;overflow:hidden;text-overflow:ellipsis}
   #v-edit header #stat{flex:1;min-width:0}
+  /* v1.4.0 P2-3：全屏信息位。全屏/横屏全屏时右下角常驻字数，落在正文下方留白区，不吃点击 */
+  #statFloat{position:fixed;z-index:8;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));
+    display:none;font-size:12px;font-variant-numeric:tabular-nums;color:var(--sub);background:var(--bar);
+    border:1px solid var(--bd);border-radius:999px;padding:3px 10px;line-height:1.3;
+    pointer-events:none;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  body.full #statFloat{display:block}
   #v-shelf header,#v-book header{padding-left:var(--pad-l);padding-right:var(--pad-r)}
   @media (orientation: landscape){
     header{gap:8px;padding-top:max(6px,env(safe-area-inset-top));padding-bottom:6px}
@@ -59,7 +90,19 @@
   .ed-mirror .ed-p{margin:0;padding:0}
   .ed-mirror .ed-sp{overflow:hidden;pointer-events:none}
   .ed-mirror .hl{color:#D93025;text-decoration:underline wavy #D93025 1px;text-underline-offset:3px}
+  /* v1.4.0 P2-2：筛字只标「那个词」——加一层浅底，让人一眼看出是词不是段（永远不会有整段底色） */
+  .ed-mirror .hl-word{background:rgba(217,48,37,.10);border-radius:2px}
   .ed-mirror.plain-hl .hl{text-decoration:none}
+  /* v1.4.0 P0-2：行内插图。镜像层里图片撑满正文宽度，盒子高度=占位行总高度（严格对齐，不推光标） */
+  .ed-mirror .ed-img{position:relative;overflow:visible}
+  .ed-mirror .ed-img img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain;display:block}
+  .ed-img-msg{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);text-align:center;
+    font-size:12px;line-height:1.6;color:var(--sub);border:1px dashed var(--bd);border-radius:6px;
+    padding:10px 6px;background:var(--card);display:none}
+  #imgView{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.94);display:none;align-items:center;justify-content:center}
+  #imgView.on{display:flex}
+  #imgView img{max-width:100%;max-height:100%;object-fit:contain}
+  #imgView .iv-close{position:absolute;right:max(12px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top))}
   .ed-input{z-index:2;resize:none;outline:none;background:transparent;color:transparent;caret-color:#2b2b2b;
     overflow-y:auto;overflow-x:hidden;scroll-padding-bottom:84px;
     scrollbar-width:none;-ms-overflow-style:none;-webkit-appearance:none}
@@ -72,6 +115,11 @@
   .list{width:100%;max-width:var(--mw);margin:0 auto;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
   #v-shelf .list,#v-book .list{max-width:none;margin:0}
   .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left));flex:none}
+  /* v1.4.0 P0-1：宽版（铺满全屏）。只放开 max-width，不动 --mw，滑块语义不变；镜像层与输入框同属 .ed-layer，两侧内边距一起改，保证两层不错位 */
+  body.wide .ed-wrap,
+  body.wide .list,
+  body.wide .titlewrap{max-width:none}
+  body.wide .ed-layer{padding-left:max(10px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right))}
   #chTitle{display:block;width:100%;border:none;outline:none;background:transparent;
     color:var(--fg);font-family:var(--ff);font-size:calc(var(--fs) + 2px);font-weight:600;
     text-align:center;letter-spacing:.06em;padding:10px 0 12px}
@@ -367,6 +415,8 @@
     <button id="btnToBook">‹ 目录</button>
     <button id="btnUndo" title="上一步（撤销一行）">↶</button>
     <button id="btnRedo" title="下一步（恢复撤销的行）">↷</button>
+    <button id="btnSave" title="立刻存盘">保存</button>
+    <button id="btnImg" title="插入行内插图">插图</button>
     <span id="stat">0 字</span>
     <button id="btnMore">⋯</button>
     <button id="btnFinal" class="pri">定稿</button>
@@ -375,11 +425,13 @@
     <div class="titlewrap">
       <input id="chTitle" placeholder="章节标题">
       <div class="rule"></div>
+      <div class="snapbar"><span id="snapEntry" role="button" aria-label="保存箱">保存箱 0/10</span></div>
     </div>
     <div id="edWrap" class="ed-wrap">
       <div id="edMirror" class="ed-layer ed-mirror" aria-hidden="true"></div>
       <textarea id="ed" class="ed-layer ed-input" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="在这里写……"></textarea>
     </div>
+    <div id="statFloat" aria-hidden="true">0 字</div>
   </main>
   <div class="ai-drawer" id="aiDrawer"></div>
 </div>
@@ -525,7 +577,7 @@
   const catNewMaskEl=$('#catNewMask'), newCatNameEl=$('#newCatName'), newCatDescEl=$('#newCatDesc'), newCatAiHintEl=$('#newCatAiHint');
   const thdMaskEl=$('#thdMask'), thdBodyEl=$('#thdBody'), thdTitleEl=$('#thdTitle'), btnThdAddEl=$('#btnThdAdd');
   const thdNewMaskEl=$('#thdNewMask');
-  const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
+  const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat'), statFloatEl=$('#statFloat');
   const edWrapEl=$('#edWrap'), edMirrorEl=$('#edMirror');
 
   // ---------------- 编辑器镜像层（textarea 负责输入，镜像层负责显示） ----------------
@@ -534,6 +586,7 @@
   const MIRROR_VIRTUAL_CHARS=100000;   // v1.3.14 提高到 10 万字（6 万字级长章走全量渲染，消除测量盒误差）
   // 可视区前后各多渲染的段数：原 MIRROR_WINDOW_PAD=20，v1.3.7 起读开发者配置 windowSegments（默认 20）
   const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null,retryCount:0};
+  var _fullMetrics=null;   // P0-2：点击定位图片用的行高缓存（mirrorReset 时清）
 
   function mirrorSplitLines(text){
     const out=[]; let pos=0;
@@ -549,24 +602,22 @@
 
   function mirrorRanges(){
     if(mirrorState.composing) return [];
-    if(!aiState || !aiState.open || !Array.isArray(aiState.issues) || !aiState.issues.length) return [];
     const raw=[];
-    for(let i=0;i<aiState.issues.length;i++){
-      try{
-        const sp=locateSentenceOffset(aiState.issues[i]);
-        if(sp && sp.end>sp.start) raw.push({start:sp.start,end:sp.end});
-      }catch(e){}
-    }
+    // v1.4.0 P2-2：筛字只标「当前选中那一条的这个词」，绝不整句/整段高亮（R6）
+    try{
+      const w=selectedWordRange();
+      if(w && w.end>w.start) raw.push({start:w.start,end:w.end,w:true});
+    }catch(e){}
     const extra=(mirrorState&&Array.isArray(mirrorState.extra))?mirrorState.extra:[];
     for(let i=0;i<extra.length;i++){
-      if(extra[i] && extra[i].end>extra[i].start) raw.push({start:extra[i].start,end:extra[i].end});
+      if(extra[i] && extra[i].end>extra[i].start) raw.push({start:extra[i].start,end:extra[i].end,w:false});
     }
     raw.sort(function(a,b){ return a.start-b.start || a.end-b.end; });
     const out=[];
     for(let i=0;i<raw.length;i++){
       const cur=raw[i], last=out[out.length-1];
-      if(last && cur.start<=last.end) last.end=Math.max(last.end,cur.end);
-      else out.push({start:cur.start,end:cur.end});
+      if(last && cur.start<=last.end){ last.end=Math.max(last.end,cur.end); last.w=!!(last.w&&cur.w); }
+      else out.push({start:cur.start,end:cur.end,w:!!cur.w});
     }
     return out;
   }
@@ -581,11 +632,69 @@
       if(b<=pos) continue;
       const from=Math.max(r.start,line.start,pos);
       if(from>pos) html+=esc(text.slice(pos,from));
-      html+='<span class="hl">'+esc(text.slice(from,b))+'</span>';
+      html+='<span class="'+(r.w?'hl hl-word':'hl')+'">'+esc(text.slice(from,b))+'</span>';
       pos=b;
     }
     if(pos<line.end) html+=esc(text.slice(pos,line.end));
     return html;
+  }
+
+  // v1.4.0 P0-2：行内插图的镜像层渲染
+  // 正文里图片只占一行引用标记 ![图N](img:<uuid>)；标记后面那串空行就是这个图的高度预算。
+  // 镜像层把一个引用标记 + 后面的连续空行合成一个盒子：盒子高度 = 标记行自然高 + 空行数×行高，
+  // 与 textarea 里那些行的总高完全相等，所以后面的文字与光标不会错位。
+  const IMG_LINE_RE=/^!\[[^\]]*\]\(img:([A-Za-z0-9_-]{6,64})\)$/;
+  const IMG_BLOCK_MAX_FILL=40;
+  let _blankHKey='', _blankHVal=0;
+  function imgIdOfLine(t){
+    const m=String(t==null?'':t).trim().match(IMG_LINE_RE);
+    return m?m[1]:null;
+  }
+  function imgUrlOf(id){ return 'https://writer.local/img/'+encodeURIComponent(id); }
+  function mirrorBlankH(){
+    const key=(ed.offsetWidth||0)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.font;
+    if(_blankHKey===key && _blankHVal>0) return _blankHVal;
+    const h=mirrorMeasureOne('');
+    if(h>0){ _blankHKey=key; _blankHVal=h; }
+    return h>0?h:(S.cfg.fs*S.cfg.lh);
+  }
+  function imgBlockAt(lines,i){
+    const id=imgIdOfLine(lines[i].text);
+    if(!id) return null;
+    let j=i;
+    while(j+1<lines.length && lines[j+1].text==='' && (j-i)<IMG_BLOCK_MAX_FILL) j++;
+    return { id:id, start:i, last:j };
+  }
+  function imgBlockHtml(id,h){
+    return '<div class="ed-img" data-img="'+esc(id)+'" style="height:'+Math.max(1,h).toFixed(3)+'px">'+
+      '<img src="'+imgUrlOf(id)+'" loading="lazy" decoding="async" alt="">'+
+      '<div class="ed-img-msg">图片丢失（文件不在了）</div>'+
+    '</div>';
+  }
+  var _imgHCache={};
+  function imgBlockH(txt,fill){
+    const key=''+(ed.offsetWidth||0)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.font+'|'+fill+'|'+txt;
+    if(_imgHCache[key]!==undefined) return _imgHCache[key];
+    const h=mirrorMeasureOne(txt)+fill*mirrorBlankH();
+    if(Object.keys(_imgHCache).length>200) _imgHCache={};
+    _imgHCache[key]=h;
+    return h;
+  }
+  function bindImgBlocks(){
+    try{
+      const boxes=edMirrorEl.querySelectorAll('.ed-img');
+      for(let i=0;i<boxes.length;i++){
+        const box=boxes[i];
+        if(box.__bound) continue;
+        box.__bound=true;
+        const img=box.querySelector('img'), msg=box.querySelector('.ed-img-msg');
+        if(!img) continue;
+        const fail=function(){ img.style.visibility='hidden'; if(msg) msg.style.display='block'; };
+        img.addEventListener('error',fail);
+        img.addEventListener('load',function(){ img.style.visibility=''; if(msg) msg.style.display='none'; });
+        if(img.complete && img.naturalWidth===0) setTimeout(fail,0);
+      }
+    }catch(e){}
   }
 
   function mirrorSyncScroll(){
@@ -653,13 +762,32 @@
   function mirrorRenderFull(lines,ranges,text){
     let html='';
     for(let i=0;i<lines.length;i++){
+      const blk=imgBlockAt(lines,i);
+      if(blk){
+        const h=imgBlockH(lines[i].text, blk.last-blk.start);
+        html+=imgBlockHtml(blk.id,h);
+        i=blk.last;
+        continue;
+      }
       const inner=mirrorLineHtml(lines[i],ranges,text);
       html+='<div class="ed-p">'+(inner||'<br>')+'</div>';
     }
     edMirrorEl.innerHTML=html||'<div class="ed-p"><br></div>';
     mirrorState.mode='full';
     mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[];
+    bindImgBlocks();
     mirrorSyncScroll();
+  }
+
+  // 虚拟渲染时，可视窗口如果落在图片的占位空行里，需要往前退到那一张图的标记行，否则图会缺一块
+  function imgExpandBlockStart(lines,a){
+    let k=a;
+    for(let n=0;n<=IMG_BLOCK_MAX_FILL && k>0;n++){
+      k--;
+      if(imgIdOfLine(lines[k].text)) return k;
+      if(lines[k].text!=='') return a;
+    }
+    return a;
   }
 
   function mirrorRenderVirtual(lines,ranges,text){
@@ -691,19 +819,32 @@
     const i0=mirrorFindIndex(tops,st);
     const i1=mirrorFindIndex(tops,st+vh);
     const padSeg=devGet('windowSegments');
-    const a=Math.max(0,i0-padSeg);
-    const b=Math.min(lines.length-1,i1+padSeg);
+    const aRaw=Math.max(0,i0-padSeg);
+    const a=imgExpandBlockStart(lines,aRaw);
+    let b=Math.min(lines.length-1,i1+padSeg);
     let html='';
     if(a>0) html+='<div class="ed-sp" style="height:'+tops[a].toFixed(3)+'px"></div>';
+    let lastI=a;
     for(let i=a;i<=b;i++){
+      lastI=i;
+      const blk=imgBlockAt(lines,i);
+      if(blk){
+        let h=0;
+        for(let k=blk.start;k<=blk.last;k++) h+=hs[k];
+        html+=imgBlockHtml(blk.id,h);
+        i=blk.last; lastI=blk.last;
+        if(blk.last>b) b=blk.last;
+        continue;
+      }
       const inner=mirrorLineHtml(lines[i],ranges,text);
       html+='<div class="ed-p">'+(inner||'<br>')+'</div>';
     }
-    const rest=acc-tops[b]-hs[b];
+    const rest=acc-tops[lastI]-hs[lastI];
     if(rest>0.01) html+='<div class="ed-sp" style="height:'+rest.toFixed(3)+'px"></div>';
     edMirrorEl.innerHTML=html;
     mirrorState.mode='virtual';
     mirrorState.heights=hs; mirrorState.texts=texts; mirrorState.tops=tops; mirrorState.totalH=acc;
+    bindImgBlocks();
     mirrorSyncScroll();
   }
 
@@ -753,6 +894,7 @@
 
   function mirrorReset(){
     mirrorState.widthKey=''; mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[]; mirrorState.totalH=0;
+    _fullMetrics=null; _blankHKey=''; _imgHCache={};
     mirrorSchedule();
     mirrorSyncScroll();
   }
@@ -1102,18 +1244,22 @@
     const r = await bridgeCall('sGet', { store:store, key:k });
     return r || undefined;
   }
+  var lastPutMsg='';   // v1.4.0 P1-1：留存 sPut 失败时 Java 侧返回的原始原因，供手动保存报错用
   async function sPut(store, v){
     if(X.readonly) return false;
     const r = await bridgeCall('sPut', { store:store, value:v });
     if(!r || r.ok !== true){
       if(r && r.readonly){
+        lastPutMsg = r.msg ? String(r.msg) : '只读安全模式：禁止写入';
         X.readonly=true; X.loadError=r.msg||X.loadError||'只读安全模式';
         renderWsBar();
         return false;
       }
+      lastPutMsg = (r && r.msg) ? String(r.msg) : '';
       X.storageError = true;
       return false;
     }
+    lastPutMsg='';
     syncBookSummaryFromResp(r);
     X.storageError = false;
     return true;
@@ -1135,7 +1281,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave' };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave' };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -1157,7 +1303,7 @@
   function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
   function esc(s){ return String(s).replace(/[&<>"]/g,function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
-  function cn(t){ return (t||'').replace(/\s/g,'').length; }
+  function cn(t){ return String(t==null?'':t).replace(/!\[[^\]]*\]\(img:[A-Za-z0-9_-]{6,64}\)/g,'').replace(/\s/g,'').length; }
   function indentText(t){
     return String(t||'').replace(/\r\n/g,'\n').split('\n').map(function(line){
       const s2=line.replace(/^[ \t\u3000]+/,'');
@@ -1270,10 +1416,10 @@
     });
   }
   // v1.1：写入失败不许静默
-  function markStorageBad(){
+  function markStorageBad(quiet){
     X.storageError=true;
     try{ renderShelf(); }catch(e){}
-    toast('存储写入失败（可能是空间满了）——立刻导出备份，别继续写');
+    if(!quiet) toast('存储写入失败（可能是空间满了）——立刻导出备份，别继续写');
     try{
       const b=$('#btnBackup');
       if(b&&!b.querySelector('.dot')) b.insertAdjacentHTML('beforeend','<span class="dot"></span>');
@@ -1287,6 +1433,7 @@
     r.setProperty('--fs',S.cfg.fs+'px');
     r.setProperty('--lh',S.cfg.lh);
     r.setProperty('--mw',S.cfg.mw+'em');
+    document.body.classList.toggle('wide', !!S.cfg.wide);
     r.setProperty('--bg',t.bg);
     r.setProperty('--fg',t.fg);
     r.setProperty('--card',t.id==='dark'?'#23211e':'#fbf6ea');
@@ -1457,9 +1604,41 @@
     try{ ed.setSelectionRange(s.length, s.length); }catch(e){}
     const c=S.chapters[S.chId]; if(c){ c.content = s; }
     programmatic = false;
+    syncLastEdValue();
     mirrorReset();
     scheduleSave();
     renderEditStat(' · 未保存');
+  }
+
+  // ---------------- 底部始终留一行空行（P2-1） ----------------
+  // 规则：文档最后一个字符不是 \n、光标停在文档最末尾、这次不是删除动作 → 末尾补一个真实换行。
+  // 光标留在原位（也就是换行前面），不跳到那条新空行：跳过去的话每敲一个字都会另起一行。
+  // 如果这次是用户自己删掉了末尾空行（长度变短 / inputType 是 delete），直接放行，不补。
+  var _lastEdValue='', _preInput=null;
+  function syncLastEdValue(){ try{ _lastEdValue=ed.value||''; }catch(e){} }
+  function ensureBottomBlankLine(prevLen, delType){
+    try{
+      if(programmatic) return false;
+      if(!S.chId) return false;
+      if(X.readonly) return false;
+      if(mirrorState.composing) return false;
+      const v=ed.value||'';
+      if(!v) return false;
+      if(v.charAt(v.length-1)==='\n') return false;          // 末尾已经有换行，什么都不用做
+      const pos=ed.selectionStart|0, end=ed.selectionEnd|0;
+      if(pos!==end || pos!==v.length) return false;          // 光标不在文档最末尾
+      if(delType) return false;                              // 这次是删除，不许抢着加回来
+      if(typeof prevLen==='number' && prevLen>0 && v.length<prevLen) return false;
+      pushHist(v);                                           // 撤销能退回「没有这个换行」的状态
+      programmatic=true;
+      try{
+        ed.setRangeText('\n', v.length, v.length, 'end');    // 只改末尾一个字符，不重写整个 value（防光标跳章末）
+        ed.setSelectionRange(pos,pos);
+      }catch(e){}
+      programmatic=false;
+      syncLastEdValue();
+      return true;
+    }catch(e){ programmatic=false; return false; }
   }
   function doUndo(){
     if(!S.chId) return;
@@ -1564,8 +1743,8 @@
     const wsTag=X.wsConnected?'已连接':'未连接，点这里授权';
     const bs=boxSize();
     const boxHtml=bs>0
-      ? ('<div>稿箱 <b>'+bxCount+'/'+bs+'</b>'+(bxCount>=bs?'（已满，下一章定稿会顶掉最早的一章）':'')+(dfCount?'　·　草稿 <b>'+dfCount+'</b>（定稿后才能开新章）':'')+'</div>')
-      : ('<div>稿箱 <b>'+bxCount+'</b>（不限）'+(dfCount?'　·　草稿 <b>'+dfCount+'</b>（定稿后才能开新章）':'')+'</div>');
+      ? ('<div>定稿箱 <b>'+bxCount+'/'+bs+'</b>'+(bxCount>=bs?'（已满，下一章定稿会顶掉最早的一章）':'')+(dfCount?'　·　草稿箱 <b>'+dfCount+'</b>（可无限开）':'')+'</div>')
+      : ('<div>定稿箱 <b>'+bxCount+'</b>（不限）'+(dfCount?'　·　草稿箱 <b>'+dfCount+'</b>（可无限开）':'')+'</div>');
     boxBar.innerHTML=boxHtml+
       '<div class="dirline" id="dirLink">'+esc(dirNow)+'　（工作区：'+wsTag+'）</div>'+
       '<div class="dirline" id="importLink">导入 txt 文件（从副机带回的草稿）→</div>';
@@ -1601,6 +1780,7 @@
     const c=S.chapters[S.chId];
     const tag=c&&c.status==='done'?' · 已定稿':'';
     statEl.textContent=cn(ed.value)+' 字'+tag+(suffix||'');
+    if(statFloatEl) statFloatEl.textContent=statEl.textContent;
   }
 
   // ---------------- 导航 ----------------
@@ -1662,6 +1842,53 @@
       }
     }catch(e){}
   }
+  // v1.4.0 P2-2：字符偏移 → 镜像层里的文档坐标 Y，用于「点问题滚到那一句」
+  // 只做一次换行计数 + 一次行表遍历，不逐字测量、不遍历全文测量，6 万字章也是常数级小开销
+  function lineIndexAtOffset(text,pos){
+    const n=Math.max(0,Math.min(pos,text.length));
+    let idx=0;
+    for(let i=0;i<n;i++){ if(text.charCodeAt(i)===10) idx++; }
+    return idx;
+  }
+  function editorTopOfOffset(pos){
+    try{
+      const text=ed.value||'';
+      if(!text) return 0;
+      const li=lineIndexAtOffset(text,pos);
+      // 虚拟渲染每次都已经把「全篇每一行的 top」算好存进 mirrorState.tops
+      if(mirrorState.mode==='virtual' && mirrorState.tops && mirrorState.tops.length>li) return mirrorState.tops[li]||0;
+      if(!edMirrorEl) return 0;
+      const segs=edMirrorEl.querySelectorAll('.ed-p');
+      if(!segs.length) return 0;
+      // 全量渲染：每行一个 .ed-p，图片块把连续几行合成了一个盒子（没有 .ed-p），换算索引时跳过它吃掉的行
+      const lines=mirrorSplitLines(text);
+      let seg=-1, count=-1;
+      for(let i=0;i<lines.length;i++){
+        const blk=imgBlockAt(lines,i);
+        if(blk){ if(i>=li) break; i=blk.last; continue; }
+        count++;
+        if(i>=li){ seg=count; break; }
+      }
+      if(seg<0) seg=Math.max(0,Math.min(count,segs.length-1));
+      if(seg>=segs.length) seg=segs.length-1;
+      return segs[seg].offsetTop||0;
+    }catch(e){ return 0; }
+  }
+  function scrollEditorToOffset(pos, extraBottom){
+    try{
+      if(!vEdit || !vEdit.classList.contains('on') || !ed) return;
+      const vh=ed.clientHeight||0;
+      if(!vh) return;
+      const top=editorTopOfOffset(pos);
+      const pad=(typeof extraBottom==='number' && isFinite(extraBottom) && extraBottom>0 && extraBottom<vh) ? extraBottom : 0;
+      const maxSt=Math.max(0,(ed.scrollHeight||0)-vh);
+      const want=Math.max(0, Math.min(maxSt, top - Math.max(0,Math.round((vh-pad)/3))));
+      if(Math.abs(want-(ed.scrollTop||0))>1) ed.scrollTop=want;
+      mirrorSyncScroll();
+      mirrorSchedule();
+    }catch(e){}
+  }
+
   // 静态弹窗（#catNewMask / #thdNewMask / #thdMask）DOM 常驻，返回键只能隐藏、绝不 remove；
   // 只有动态创建的 .mask（sheet / showAlertDialog）才允许删。data-persist="1" 是静态标记。
   function maskIsShown(el){
@@ -1747,11 +1974,42 @@
   }
   function normalizeImportedContent(s){
     let t = String(s||'').replace(/\r\n?/g,'\n');
-    t = t.replace(/[ \t\u3000]+$/gm,'');
-    t = t.replace(/\n{3,}/g,'\n\n');
-    t = t.replace(/^(?:[ \t\u3000]*\n)+/,'');
-    t = t.replace(/[ \t\u3000\n]+$/,'');
-    return t;
+    // v1.4.0 P0-2：图片引用行和它后面的占位空行原样保住，不能被「三连空行压成两行」吃掉
+    const lines=t.split('\n');
+    const parts=[];
+    let buf=[];
+    let tailProtected=false;
+    function flush(){
+      if(!buf.length) return;
+      let seg=buf.join('\n');
+      seg=seg.replace(/[ \t\u3000]+$/gm,'');
+      seg=seg.replace(/\n{3,}/g,'\n\n');
+      parts.push(seg);
+      buf=[];
+    }
+    let i=0;
+    while(i<lines.length){
+      if(imgIdOfLine(lines[i])){
+        flush();
+        tailProtected=false;
+        parts.push(lines[i]);
+        i++;
+        let n=0;
+        while(i<lines.length && lines[i].replace(/[ \t\u3000]/g,'')==='' && n<IMG_BLOCK_MAX_FILL){
+          parts.push('');
+          i++; n++;
+        }
+        if(i>=lines.length && n>0) tailProtected=true;
+        continue;
+      }
+      buf.push(lines[i]);
+      i++;
+    }
+    flush();
+    let out=parts.join('\n');
+    out=out.replace(/^(?:[ \t\u3000]*\n)+/,'');
+    if(!tailProtected) out=out.replace(/[ \t\u3000\n]+$/,'');
+    return out;
   }
 
   let openChapSeq=0;
@@ -1786,12 +2044,14 @@
       }
     }
     ed.value=body;
+    syncLastEdValue();
     ed.readOnly=!!X.readonly;
     $('#chTitle').readOnly=!!X.readonly;
     $('#chTitle').value=c.title||'';
     $('#btnFinal').textContent=c.status==='done'?'已定稿':'定稿';
     $('#btnFinal').classList.toggle('ghost', c.status==='done');
     renderEditStat();
+    refreshSnapCount(id);
     show(vEdit);
     mirrorReset();
     captureEditCtx();
@@ -1831,13 +2091,17 @@
     }
     clearTimeout(saveTimer); saveTimer=setTimeout(flushSave,450);
   }
-  async function flushSave(){
+  // force=true：手动保存，即使 dirty=false 也照样写一遍（复用的还是这一套落盘逻辑）
+  // quiet=true：失败时不弹 markStorageBad 的长提示，由调用方自己给一句明确的错
+  async function flushSave(force, quiet){
     clearTimeout(saveTimer);
     clearTimeout(pendingTimer);
-    if(!dirty||!S.chId) return;
-    const c=S.chapters[S.chId]; if(!c) return;
+    if(!S.chId) return false;
+    if(!dirty && !force) return true;
+    const c=S.chapters[S.chId]; if(!c) return false;
     const mySeq = ++saveSeq;
     c.content=ed.value; c.updatedAt=Date.now(); dirty=false;
+    lastPutMsg='';
     try{
       const ok1=await sPut('chapters',c);
       const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
@@ -1850,11 +2114,13 @@
         renderEditStat(' · '+fmtTime(c.updatedAt));
       }
       scheduleAutoBackup();
+      return true;
     }catch(e){
       dirty=true;
       flushPendingBridge();
       renderEditStat(' · 保存失败');
-      markStorageBad();
+      markStorageBad(quiet);
+      return false;
     }
   }
   window.__writerFlushOnPause = function(){
@@ -1866,6 +2132,484 @@
     flushSave();
   };
 
+  // ---------------- 手动保存（P1-1：只调 flushSave(true)，不另写落盘） ----------------
+  var _manualSaving=false, _saveFlashTimer=0;
+  function saveFailText(){
+    if(X.readonly) return '当前是只读安全模式，禁止写入';
+    const m=String(lastPutMsg||'');
+    if(/EACCES|Permission denied/i.test(m)) return '存储没有写权限，写入失败';
+    if(/ENOSPC|No space|space left|disk full/i.test(m)) return '存储空间不足，写入失败';
+    return m ? ('存储写入失败（'+m+'）') : '存储写入失败（可能是空间不足）';
+  }
+  async function manualSave(){
+    if(_manualSaving) return;
+    if(!S.chId){ toast('先打开一章再保存'); return; }
+    const btn=$('#btnSave');
+    _manualSaving=true;
+    if(btn){ btn.classList.remove('ok','err'); btn.disabled=true; }
+    const t0=Date.now();
+    let ok=false;
+    try{ ok=await flushSave(true,true); }catch(e){ ok=false; }
+    if(btn){
+      btn.classList.add(ok?'ok':'err');
+      clearTimeout(_saveFlashTimer);
+      _saveFlashTimer=setTimeout(function(){ btn.classList.remove('ok','err'); }, ok?1200:2600);
+    }
+    const snapOk = ok ? await takeSnapshot() : false;
+    if(ok) toast(snapOk ? '已保存' : '已保存（快照没存上）'); else toast('保存失败：'+saveFailText());
+    const wait=Math.max(0,300-(Date.now()-t0));
+    setTimeout(function(){ _manualSaving=false; if(btn) btn.disabled=false; }, wait);
+  }
+
+  // ---------------- 保存箱（P1-2：每章最多 10 份快照，只存本章正文+本章元信息） ----------------
+  var snapCountCache={};
+  function renderSnapEntry(){
+    const el=$('#snapEntry'); if(!el) return;
+    const n=snapCountCache[S.chId]||0;
+    el.textContent='保存箱 '+n+'/10';
+    el.classList.toggle('on', n>0);
+  }
+  async function refreshSnapCount(id){
+    id=id||S.chId;
+    if(!id) return;
+    try{
+      const r=await bridgeCall('snapshotCount',{ chapterId:id });
+      if(r&&r.ok) snapCountCache[id]=r.count||0;
+    }catch(e){}
+    if(S.chId===id) renderSnapEntry();
+  }
+  async function takeSnapshot(){
+    if(!(hasNativeBridge()||window.__WRITER_BRIDGE__)) return true;
+    const c=S.chapters[S.chId]; if(!c||!c.id) return true;
+    try{
+      const r=await bridgeCall('snapshotSave',{
+        chapterId:c.id, bookId:c.bookId||'', title:c.title||'', status:c.status||'draft',
+        content:ed.value||'', words:cn(ed.value)
+      });
+      if(r&&r.ok){ snapCountCache[c.id]=r.kept||0; if(S.chId===c.id) renderSnapEntry(); return true; }
+      return false;
+    }catch(e){ return false; }
+  }
+  function snapLabel(it){
+    const w=(typeof it.words==='number'? it.words : 0);
+    return fmtTime(it.at||0)+' · '+w+' 字'+(it.ok===false?'（损坏）':'');
+  }
+  async function openSnapshots(){
+    const c=S.chapters[S.chId]; if(!c) return toast('先打开一章');
+    if(!(hasNativeBridge()||window.__WRITER_BRIDGE__)) return toast('网页预览模式没有保存箱');
+    let r=null;
+    try{ r=await bridgeCall('snapshotList',{ chapterId:c.id }); }catch(e){}
+    if(!r||!r.ok) return toast('读取保存箱失败');
+    const items=r.items||[];
+    snapCountCache[c.id]=items.length;
+    renderSnapEntry();
+    if(!items.length) return toast('保存箱是空的：点顶部「保存」会留一份');
+    const acts=items.map(function(it){
+      return { label:snapLabel(it), fn:function(){ snapshotMenu(it,c); } };
+    });
+    sheet('保存箱 · 自动只留最近 10 份（'+(c.title||'未命名')+'）', acts);
+  }
+  function snapshotMenu(it,c){
+    sheet(snapLabel(it),[
+      { label:'预览这一份', fn:function(){ previewSnapshot(it,c); } },
+      { label:'恢复到这一份', fn:function(){ restoreSnapshot(it,c); } }
+    ]);
+  }
+  async function previewSnapshot(it,c){
+    let r=null;
+    try{ r=await bridgeCall('snapshotRead',{ chapterId:c.id, name:it.name }); }catch(e){}
+    if(!r||!r.ok) return toast('快照损坏，读不出来（当前正文未受影响）');
+    showSnapshotPreview(it,c,r);
+  }
+  function showSnapshotPreview(it,c,r){
+    const mask=document.createElement('div'); mask.className='mask';
+    const box=document.createElement('div'); box.className='sheet';
+    box.innerHTML='<div class="sh">'+esc(snapLabel(it))+'</div>';
+    const body=document.createElement('div'); body.className='snap-preview';
+    body.textContent=r.content||'';
+    box.appendChild(body);
+    const foot=document.createElement('div'); foot.className='sheet-foot';
+    const rs=document.createElement('button'); rs.className='sheet-back'; rs.textContent='恢复这一份';
+    rs.addEventListener('click',function(){ mask.remove(); restoreSnapshot(it,c); });
+    const cls=document.createElement('button'); cls.className='sheet-cancel'; cls.textContent='关闭';
+    cls.addEventListener('click',function(){ mask.remove(); });
+    foot.appendChild(rs); foot.appendChild(cls);
+    box.appendChild(foot);
+    mask.appendChild(box);
+    mask.addEventListener('click',function(e){ if(e.target===mask) mask.remove(); });
+    document.body.appendChild(mask);
+  }
+  async function restoreSnapshot(it,c){
+    if(!S.chId||S.chId!==c.id) return toast('请先打开这一章再恢复');
+    if(!confirm('恢复到 '+snapLabel(it)+'？\n\n会先把当前正文再存一份进保存箱，再用这一份覆盖。')) return;
+    // 先读：坏快照在写任何东西之前就被拦住
+    let r=null;
+    try{ r=await bridgeCall('snapshotRead',{ chapterId:c.id, name:it.name }); }catch(e){}
+    if(!r||!r.ok||typeof r.content!=='string') return toast('快照损坏，已取消恢复（正文一个字没动）');
+    // 再把当前正文留档：这一步不成功就不覆盖
+    const okSnap=await takeSnapshot();
+    if(!okSnap) return toast('当前内容没存成快照，已取消恢复（正文一个字没动）');
+    pushHist(ed.value||'');
+    setEditorText(r.content);
+    const ok=await flushSave(true,true);
+    refreshSnapCount(c.id);
+    if(ok) toast('已恢复'); else toast('已恢复到编辑器，但保存失败：'+saveFailText());
+  }
+
+  // ---------------- 行内插图（P0-2：图片夹在段落之间，不是附件不是侧边栏） ----------------
+  // 存储：图存 images/<uuid>，正文只留 ![图N](img:<uuid>) 一行引用；标记后面那串空行是它的高度预算。
+  let _imgBusy=false;
+  function imgPadTop(){
+    try{
+      const v=parseFloat(getComputedStyle(ed).paddingTop);
+      return isFinite(v)?v:18;
+    }catch(e){ return 18; }
+  }
+  function imgIdsOf(text){
+    const out=[];
+    const re=/!\[[^\]]*\]\(img:([A-Za-z0-9_-]{6,64})\)/g;
+    const s=String(text||'');
+    let m;
+    while((m=re.exec(s))){ if(out.indexOf(m[1])<0) out.push(m[1]); }
+    return out;
+  }
+  function imgBlockRange(id){
+    const v=ed.value||'';
+    const lines=mirrorSplitLines(v);
+    for(let i=0;i<lines.length;i++){
+      if(imgIdOfLine(lines[i].text)===id){
+        let j=i;
+        while(j+1<lines.length && lines[j+1].text==='' && (j-i)<IMG_BLOCK_MAX_FILL) j++;
+        return { start:lines[i].start, end:lines[j].end };
+      }
+    }
+    return null;
+  }
+  function showBigImage(id){
+    let v=$('#imgView');
+    if(!v){
+      v=document.createElement('div');
+      v.id='imgView';
+      v.innerHTML='<img alt=""><button class="iv-close">关闭</button>';
+      v.addEventListener('click',function(){ v.classList.remove('on'); });
+      document.body.appendChild(v);
+    }
+    const im=v.querySelector('img');
+    im.onerror=function(){ im.alt='图片丢失（文件不在了）'; };
+    im.src=imgUrlOf(id);
+    v.classList.add('on');
+  }
+  function imgMenu(id){
+    sheet('这张插图',[
+      { label:'查看大图', fn:function(){ showBigImage(id); }},
+      { label:'移到光标所在段落后', fn:function(){ moveImageToCursor(id); }},
+      { label:'删除（正文引用一起删，图片文件留着）', danger:true, fn:function(){ deleteImageBlock(id); }}
+    ]);
+  }
+  function deleteImageBlock(id){
+    const r=imgBlockRange(id);
+    if(!r) return toast('正文里没找到这张图的引用');
+    if(!confirm('把这张图从正文里删掉？\n\n只删这一行引用，图片文件还留在手机里。')) return;
+    const v=ed.value;
+    let a=r.start;
+    if(a>0 && v.charAt(a-1)==='\n') a--;
+    pushHist(v);
+    const nv=v.slice(0,a)+v.slice(r.end);
+    programmatic=true; ed.value=nv; programmatic=false; syncLastEdValue();
+    const caret=Math.min(a,nv.length);
+    try{ ed.setSelectionRange(caret,caret); }catch(e){}
+    mirrorReset(); scheduleSave(); renderEditStat(' · 未保存');
+    toast('已从正文移除');
+  }
+  function moveImageToCursor(id){
+    const r=imgBlockRange(id);
+    if(!r) return toast('正文里没找到这张图的引用');
+    const v=ed.value;
+    const cur=ed.selectionStart|0;
+    if(cur>=r.start && cur<=r.end) return toast('光标正停在图片这块里，先把光标点到正文另一段');
+    pushHist(v);
+    let a=r.start;
+    if(a>0 && v.charAt(a-1)==='\n') a--;
+    const cutLen=r.end-a;
+    const blockText=v.slice(r.start,r.end);   // 标记行 + 占位空行
+    let nv=v.slice(0,a)+v.slice(r.end);
+    let pos=cur;
+    if(pos<a) pos=a;
+    else if(pos>=a+cutLen) pos-=cutLen;
+    else pos=a;
+    const nl=nv.indexOf('\n',pos);
+    const at=nl<0?nv.length:nl;
+    nv=nv.slice(0,at)+'\n'+blockText+nv.slice(at);
+    programmatic=true; ed.value=nv; programmatic=false; syncLastEdValue();
+    const caret=at+1+blockText.length;
+    try{ ed.setSelectionRange(caret,caret); }catch(e){}
+    mirrorReset(); scheduleSave(); renderEditStat(' · 未保存');
+    toast('已移到光标所在段落之后');
+  }
+  function addImageBlock(r){
+    const v=ed.value||'';
+    const no=(v.match(/!\[[^\]]*\]\(img:[^)]+\)/g)||[]).length+1;
+    const marker='![图'+no+'](img:'+r.id+')';
+    const lh=Math.max(1, mirrorBlankH());
+    let ratio=0.62;
+    if(r.w>0 && r.h>0) ratio=Math.min(3, Math.max(0.25, r.h/r.w));
+    const w=Math.max(120, ed.clientWidth||320);
+    const availH=Math.max(150, (ed.clientHeight||520)*1.55);
+    const desired=Math.min(w*ratio, availH);
+    const fill=Math.max(1, Math.min(IMG_BLOCK_MAX_FILL, Math.round(desired/lh)-1));
+    const pos=ed.selectionStart|0;
+    const nl=v.indexOf('\n',pos);
+    const at=nl<0?v.length:nl;
+    const block='\n'+marker+'\n'.repeat(fill);
+    const nv=v.slice(0,at)+block+v.slice(at);
+    pushHist(v);
+    programmatic=true; ed.value=nv; programmatic=false; syncLastEdValue();
+    let caret=at+block.length;
+    if(caret<nv.length && nv.charAt(caret)==='\n') caret++;
+    try{ ed.setSelectionRange(caret,caret); }catch(e){}
+    mirrorReset(); scheduleSave(); renderEditStat(' · 未保存');
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
+    else ensureCaretVisible();
+    toast('插图已插在光标段落之后');
+  }
+  async function insertImage(){
+    if(guardReadonly()) return;
+    if(!S.chId) return toast('先打开一章再插图');
+    if(!(hasNativeBridge()||window.__WRITER_BRIDGE__)) return toast('网页预览模式不能插图，请在 Android 版里用');
+    if(_imgBusy) return;
+    _imgBusy=true;
+    try{
+      const r=await bridgeCall('pickImage',{});
+      if(!r || !r.ok){
+        if(r && r.cancel) return;
+        toast('选图失败：'+((r&&r.msg)||'未知错误'));
+        return;
+      }
+      addImageBlock(r);
+    }catch(e){
+      toast('选图失败：'+((e&&e.message)||'未知错误'));
+    }finally{
+      _imgBusy=false;
+    }
+  }
+  // 点/长按图片的定位：用镜像层同一套行高把点击 y 映射回第几行，再看那行是不是图片引用
+  function lineMetricsForTap(){
+    const text=ed.value||'';
+    const lines=mirrorSplitLines(text);
+    if(mirrorState.mode==='virtual' && mirrorState.tops && mirrorState.tops.length===lines.length){
+      return { lines:lines, hs:mirrorState.heights, tops:mirrorState.tops };
+    }
+    const key=(ed.offsetWidth||0)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.mw+'|'+S.cfg.font+'|'+text.length+'|'+text.slice(Math.max(0,text.length-40));
+    if(_fullMetrics && _fullMetrics.key===key) return _fullMetrics;
+    const hs=mirrorMeasureAll(lines);
+    const tops=new Array(lines.length);
+    let acc=0;
+    for(let i=0;i<lines.length;i++){ tops[i]=acc; acc+=hs[i]; }
+    _fullMetrics={ key:key, lines:lines, hs:hs, tops:tops };
+    return _fullMetrics;
+  }
+  function imgIdAtPoint(clientX, clientY){
+    try{
+      const m=lineMetricsForTap();
+      const rect=ed.getBoundingClientRect();
+      let y=(clientY-rect.top)+(ed.scrollTop||0)-imgPadTop();
+      if(y<0) y=0;
+      let i=mirrorFindIndex(m.tops,y);
+      if(i>=m.lines.length) i=m.lines.length-1;
+      let id=imgIdOfLine(m.lines[i].text);
+      if(!id){
+        let k=i;
+        for(let n=0;n<=IMG_BLOCK_MAX_FILL && k>0;n++){
+          k--;
+          id=imgIdOfLine(m.lines[k].text);
+          if(id) break;
+          if(m.lines[k].text!=='') break;
+        }
+      }
+      return id||null;
+    }catch(e){ return null; }
+  }
+  let _imgPress={ id:null, x:0, y:0, t:0, timer:0, moved:false, fired:false, selA:0, selB:0 };
+  function imgPressReset(){
+    _imgPress.id=null; _imgPress.fired=false; _imgPress.moved=false;
+    clearTimeout(_imgPress.timer); _imgPress.timer=0;
+  }
+  ed.addEventListener('touchstart',function(e){
+    imgPressReset();
+    if(e.touches && e.touches.length!==1) return;
+    const t=(e.touches&&e.touches[0])||e;
+    if(!t) return;
+    const id=imgIdAtPoint(t.clientX,t.clientY);
+    if(!id) return;
+    _imgPress.id=id;
+    _imgPress.x=t.clientX; _imgPress.y=t.clientY; _imgPress.t=Date.now();
+    _imgPress.selA=ed.selectionStart; _imgPress.selB=ed.selectionEnd;
+    _imgPress.timer=setTimeout(function(){
+      if(_imgPress.id && !_imgPress.moved){
+        _imgPress.fired=true;
+        const target=_imgPress.id;
+        _imgPress.id=null;
+        imgMenu(target);
+      }
+    },480);
+  },{passive:true});
+  ed.addEventListener('touchmove',function(e){
+    if(!_imgPress.id) return;
+    const t=e.touches&&e.touches[0];
+    if(!t) return;
+    if(Math.abs(t.clientX-_imgPress.x)>8 || Math.abs(t.clientY-_imgPress.y)>8){
+      _imgPress.moved=true;
+      clearTimeout(_imgPress.timer);
+    }
+  },{passive:true});
+  ed.addEventListener('touchend',function(){
+    if(!_imgPress.id){
+      if(_imgPress.fired){ imgPressReset(); }
+      return;
+    }
+    const id=_imgPress.id, moved=_imgPress.moved, quick=(Date.now()-_imgPress.t)<480;
+    clearTimeout(_imgPress.timer);
+    imgPressReset();
+    if(moved) return;
+    // 图片区不是文字：点一下只是看大图，不挪光标
+    try{ ed.setSelectionRange(_imgPress.selA,_imgPress.selB); }catch(e){}
+    if(quick) showBigImage(id);
+  },{passive:true});
+  ed.addEventListener('contextmenu',function(e){
+    const t=(e.touches&&e.touches[0])||e;
+    const id=imgIdAtPoint(t.clientX||0,t.clientY||0);
+    if(id){ e.preventDefault(); imgMenu(id); }
+  });
+  // 导出时把正文引用的图一起搬出去（工作区 <书>/images 或 Download/<书>/images），正文里引用标记照旧
+  async function exportImagesFor(text,dest,folder){
+    const ids=imgIdsOf(text);
+    if(!ids.length) return { ok:true, n:0 };
+    if(!(hasNativeBridge()||window.__WRITER_BRIDGE__)) return { ok:false, msg:'网页预览模式不能导出图片', n:ids.length };
+    try{
+      const r=await bridgeCall('exportImages',{ dest:dest, bookFolder:folder, ids:ids });
+      if(r && r.ok) return { ok:true, n:r.okCount||ids.length };
+      return { ok:false, n:(r&&r.okCount)||0, msg:(r&&r.failCount)?('有 '+r.failCount+' 张没带出来'):'图片没带出来' };
+    }catch(e){
+      return { ok:false, n:0, msg:(e&&e.message)||'导出图片失败' };
+    }
+  }
+  // 删章前查这一章引用了几张图（正文没加载就先从盘上读一次）
+  async function imgIdsOfChapter(id){
+    try{
+      const c=S.chapters[id];
+      let body=(c && typeof c.content==='string') ? c.content : '';
+      if(!body && (hasNativeBridge()||window.__WRITER_BRIDGE__)){
+        const lr=await bridgeCall('loadChapter',{ chapterId:id });
+        if(lr && lr.ok && lr.chapter && typeof lr.chapter.content==='string') body=lr.chapter.content;
+      }
+      return imgIdsOf(body);
+    }catch(e){ return []; }
+  }
+  function askDeleteWithImages(n){
+    return new Promise(function(resolve){
+      let done=false;
+      const finish=function(v){ if(done) return; done=true; resolve(v); };
+      sheet('这一章里有 '+n+' 张插图',[
+        { label:'只删这一章，图片留着（推荐）', fn:function(){ finish('keep'); }},
+        { label:'连这 '+n+' 张图一起删掉', danger:true, fn:function(){ finish('together'); }}
+      ],{ onCancel:function(){ finish(null); } });
+    });
+  }
+
+  // ---------------- 定稿箱（P1-3：草稿箱 → 定稿箱 → 保存箱 三层嵌套） ----------------
+  function fboxRow(cls, name, meta, onclick){
+    const b=document.createElement('button');
+    b.className='fbox-row '+cls;
+    const n=document.createElement('span'); n.className='fbox-name'; n.textContent=name;
+    const m=document.createElement('span'); m.className='fbox-meta'; m.textContent=meta;
+    b.appendChild(n); b.appendChild(m);
+    b.addEventListener('click',onclick);
+    return b;
+  }
+  function openFinalBox(){
+    const c=S.chapters[S.chId];
+    if(!c) return toast('先打开一章');
+    const bk=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const bookTitle=bk?(bk.title||'未命名'):'未命名';
+    const drafts=draftOf(c.bookId);
+    const box=boxOf(c.bookId);
+    const draftN=(bk && typeof bk.draftCount==='number')?bk.draftCount:drafts.length;
+    const boxN=(bk && typeof bk.boxCount==='number')?bk.boxCount:box.length;
+    const cap=boxSize();
+    const inBox=(c.status==='done');
+    const snapN=snapCountCache[c.id]||0;
+
+    const mask=document.createElement('div'); mask.className='mask';
+    const panel=document.createElement('div'); panel.className='sheet';
+    panel.innerHTML='<div class="sh">定稿箱 · 《'+esc(bookTitle)+'》</div>'+
+      '<div class="fbox-crumb">本章 › 草稿箱 › 定稿箱 › 保存箱</div>';
+
+    const tree=document.createElement('div'); tree.className='fbox-tree';
+    const draftRow=fboxRow('lv1','草稿箱',draftN+' 章 · 可无限开'+(inBox?'':' · 本章在这里'),function(){
+      mask.remove(); openDraftList(c);
+    });
+    const boxRow=fboxRow('lv2','定稿箱',boxN+(cap?'/'+cap:'')+' 章 · 定稿后进这里'+(inBox?' · 本章在这里':''),function(){
+      mask.remove(); openDoneList(c);
+    });
+    const snapRow=fboxRow('lv3','保存箱',snapN+'/10 份 · 本章快照',function(){
+      mask.remove(); openSnapshots();
+    });
+    if(!inBox) draftRow.classList.add('cur');
+    if(inBox) boxRow.classList.add('cur');
+    tree.appendChild(draftRow); tree.appendChild(boxRow); tree.appendChild(snapRow);
+    panel.appendChild(tree);
+
+    const st=document.createElement('div'); st.className='fbox-state';
+    st.textContent='本章当前在：'+(inBox?'定稿箱（可退回草稿）':'草稿箱（可定稿进箱）');
+    panel.appendChild(st);
+
+    const foot=document.createElement('div'); foot.className='sheet-foot';
+    const mainBtn=document.createElement('button');
+    mainBtn.className='sheet-back';
+    if(inBox){
+      mainBtn.textContent='退回草稿 ← 移出定稿箱';
+      mainBtn.addEventListener('click',function(){ mask.remove(); unfinalize(c.id); });
+    }else{
+      mainBtn.textContent='定稿 → 移入定稿箱';
+      mainBtn.addEventListener('click',function(){ mask.remove(); finalize(); });
+    }
+    const closeBtn=document.createElement('button');
+    closeBtn.className='sheet-cancel'; closeBtn.textContent='关闭';
+    closeBtn.addEventListener('click',function(){ mask.remove(); });
+    foot.appendChild(mainBtn); foot.appendChild(closeBtn);
+    panel.appendChild(foot);
+
+    mask.appendChild(panel);
+    mask.addEventListener('click',function(e){ if(e.target===mask) mask.remove(); });
+    document.body.appendChild(mask);
+
+    refreshSnapCount(c.id).then(function(){
+      const m=snapRow.querySelector('.fbox-meta');
+      if(m&&m.isConnected) m.textContent=(snapCountCache[c.id]||0)+'/10 份 · 本章快照';
+    });
+  }
+  async function openDraftList(c){
+    try{ await ensureAllBookShards(c.bookId); }catch(e){}
+    const drafts=draftOf(c.bookId);
+    if(!drafts.length) return toast('草稿箱是空的');
+    const acts=drafts.map(function(x){
+      return { label:(x.title||'未命名')+' · '+(x.words||0)+' 字'+(x.id===c.id?'（本章）':''),
+               fn:function(){ openChapter(x.id); } };
+    });
+    sheet('草稿箱 · '+drafts.length+' 章（无限）', acts, { backLabel:'返回定稿箱', onBack:openFinalBox });
+  }
+  async function openDoneList(c){
+    try{ await ensureAllBookShards(c.bookId); }catch(e){}
+    const box=boxOf(c.bookId);
+    if(!box.length) return toast('定稿箱是空的');
+    const acts=box.map(function(x){
+      return { label:(x.title||'未命名')+' · '+(x.words||0)+' 字'+(x.id===c.id?'（本章）':''),
+               fn:function(){ openChapter(x.id); } };
+    });
+    sheet('定稿箱 · '+box.length+(boxSize()?'/'+boxSize():'')+' 章', acts,
+      { backLabel:'返回定稿箱', onBack:openFinalBox });
+  }
+
   // ---------------- 定稿 / 稿箱 ----------------
   async function finalize(){
     if(guardReadonly()) return;
@@ -1873,7 +2617,7 @@
     const c=S.chapters[S.chId]; if(!c) return;
     if(c.status==='done'){ toast('这章已经定稿了'); return; }
     if(!(ed.value||'').trim()){ toast('空章不能定稿'); return; }
-    if(!confirm('给「'+(c.title||'未命名')+'」定稿？\n定稿后它进入稿箱，之后不能再改成草稿（但还能编辑正文）。')) return;
+    if(!confirm('给「'+(c.title||'未命名')+'」定稿？\n定稿后进入定稿箱，可以随时退回草稿；正文仍然可编辑。')) return;
 
     const bk=S.books.filter(function(x){ return x.id===c.bookId; })[0];
     const bsNow=boxSize();
@@ -1998,14 +2742,23 @@
   }
 
   async function unfinalize(id){
-    if(guardReadonly()) return;
-    const c=S.chapters[id]; if(!c||c.status!=='done') return;
-    if(!confirm('把「'+(c.title||'未命名')+'」退回草稿？它会离开稿箱，可以重新改。')) return;
+    if(guardReadonly()) return false;
+    const c=S.chapters[id]; if(!c||c.status!=='done') return false;
+    if(!confirm('把「'+(c.title||'未命名')+'」退回草稿？\n它会离开定稿箱，回到草稿箱，可以继续改。')) return false;
+    const prevStatus=c.status, prevFinalized=c.finalizedAt, prevUpdated=c.updatedAt;
     c.status='draft'; c.finalizedAt=null; c.updatedAt=Date.now();
-    await sPut('chapters',c);
+    const ok=await sPut('chapters',c);
+    if(!ok){
+      c.status=prevStatus; c.finalizedAt=prevFinalized; c.updatedAt=prevUpdated;
+      markStorageBad();
+      renderEditStat(' · 保存失败');
+      toast('退回草稿失败：写入没成功，章节还在定稿箱');
+      return false;
+    }
     renderBook();
     if(S.chId===id){ $('#btnFinal').textContent='定稿'; $('#btnFinal').classList.remove('ghost'); }
-    toast('已退回草稿');
+    toast('已退回草稿，已离开定稿箱');
+    return true;
   }
 
   // ---------------- 菜单 ----------------
@@ -2032,6 +2785,10 @@
     box.innerHTML='<div class="sh">'+esc(title)+'</div>';
     const listWrap=document.createElement('div'); listWrap.className='sheet-list';
     function close(){ mask.remove(); }
+    function cancel(){
+      close();
+      if(opts && typeof opts.onCancel==='function'){ try{ opts.onCancel(); }catch(e){} }
+    }
     actions.forEach(function(a){
       const b=document.createElement('button');
       b.textContent=a.label;
@@ -2043,7 +2800,7 @@
     const cancelBtn=document.createElement('button');
     cancelBtn.className='sheet-cancel';
     cancelBtn.textContent='取消';
-    cancelBtn.addEventListener('click',close);
+    cancelBtn.addEventListener('click',cancel);
     if(opts && typeof opts.onBack==='function'){
       const foot=document.createElement('div');
       foot.className='sheet-foot';
@@ -2058,7 +2815,7 @@
       box.appendChild(cancelBtn);
     }
     mask.appendChild(box);
-    mask.addEventListener('click',function(e){ if(e.target===mask) close(); });
+    mask.addEventListener('click',function(e){ if(e.target===mask) cancel(); });
     document.body.appendChild(mask);
     bindSheetScrollHint(box, listWrap);
   }
@@ -2227,9 +2984,34 @@
     }});
     acts.push({ label:'删除（移入回收站）', danger:true, fn:async function(){
       if(guardReadonly()) return;
-      if(!confirm('删除「'+(c.title||'未命名')+'」？将先移入回收站保留，不占稿箱名额。')) return;
+      const title=(c.title||'未命名');
+      // P0-2：章内有图时先问一句，默认不删图
+      const imgIds=await imgIdsOfChapter(id);
+      let together=false;
+      if(imgIds.length){
+        const pick=await askDeleteWithImages(imgIds.length);
+        if(!pick) return;
+        together=(pick==='together');
+        if(!confirm('删除「'+title+'」？将先移入回收站保留，不占稿箱名额。')) return;
+      }else{
+        if(!confirm('删除「'+title+'」？将先移入回收站保留，不占稿箱名额。')) return;
+      }
       delete S.chapters[id]; await sDel('chapters',id,'user');
-      renderBook(); toast('已移入回收站');
+      if(together){
+        let failed=0;
+        for(let i=0;i<imgIds.length;i++){
+          try{
+            const r=await bridgeCall('deleteImage',{ id:imgIds[i] });
+            if(!r || !r.ok) failed++;
+          }catch(e){ failed++; }
+        }
+        renderBook();
+        if(failed) toast('已移入回收站，但有 '+failed+' 张图没删掉');
+        else toast('已移入回收站，'+imgIds.length+' 张图一起删了');
+      }else{
+        renderBook();
+        toast(imgIds.length ? ('已移入回收站（'+imgIds.length+' 张图留着）') : '已移入回收站');
+      }
     }});
     sheet(c.title||'未命名',acts);
   }
@@ -2253,22 +3035,21 @@
     if((typeof b.draftCount==='number' && b.draftCount>0) && !draftOf(S.bookId).length){
       await ensureAllBookShards(S.bookId);
     }
-    const df=draftOf(S.bookId);
-    if(df.length){
-      toast('「'+(df[0].title||'未命名')+'」还没定稿，先给它定稿才能开新章');
-      sheet('还有草稿没定稿', [
-        { label:'去处理「'+(df[0].title||'未命名')+'」', fn:function(){ openChapter(df[0].id); } },
-        { label:'知道了', fn:null }
-      ]);
-      return;
-    }
+    // v1.4.0 P1-3：草稿可以无限开，不再拦「还有草稿没定稿」
     const chs=chaptersOf(S.bookId);
     const maxSeq=Math.max(Number(b.maxSeq)||0, chs.reduce(function(m,c){ return Math.max(m,c.seq||0); },0));
     const c={ id:uid(), bookId:S.bookId, title:'第'+(maxSeq+1)+'章', content:'\u3000\u3000',
       seq:maxSeq+1, status:'draft', updatedAt:Date.now(), finalizedAt:null };
     S.chapters[c.id]=c; X.loadedBodyIds.add(c.id);
-    await sPut('chapters',c);
-    b.updatedAt=Date.now(); await sPut('books',b);
+    const ok=await sPut('chapters',c);
+    if(!ok){
+      delete S.chapters[c.id]; X.loadedBodyIds.delete(c.id);
+      markStorageBad(); toast('新建失败：写入没成功，已放弃这一章');
+      return;
+    }
+    b.updatedAt=Date.now();
+    const okBook=await sPut('books',b);
+    if(!okBook){ markStorageBad(); toast('新章已建，但书本目录时间戳未保存'); }
     await openChapter(c.id);
   }
 
@@ -2276,12 +3057,18 @@
   function defDir(title){
     return '/sdcard/'+bookFolderName(title)+'/';
   }
+  // v1.4.0 P2-3：全屏/横屏全屏时才挂 body.full，右下角信息位跟着显隐
+  function syncFullUi(){
+    document.body.classList.toggle('full', !!(window.__wcFull || window.__wcLandscape || document.fullscreenElement));
+  }
+  document.addEventListener('fullscreenchange', syncFullUi);
   async function toggleLandscape(){
     const next = !window.__wcLandscape;
     if(hasNativeBridge() || window.__WRITER_BRIDGE__){
       try{
         await bridgeCall('setLandscape', { landscape:next });
         window.__wcLandscape = next;
+        syncFullUi();
         setTimeout(ensureCaretVisible, 160);
         toast(next ? '已切换横屏，再点一次退出' : '已退出横屏');
         return;
@@ -2292,6 +3079,7 @@
         if(screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
         window.__wcLandscape=false;
         if(document.exitFullscreen) await document.exitFullscreen();
+        syncFullUi();
         toast('已退出横屏');
         return;
       }
@@ -2301,6 +3089,7 @@
         }
         await screen.orientation.lock('landscape');
         window.__wcLandscape=true;
+        syncFullUi();
         toast('已横屏');
         return;
       }
@@ -2311,6 +3100,7 @@
     if(hasNativeBridge() || window.__WRITER_BRIDGE__){
       bridgeCall('setFullscreen', { fullscreen:!window.__wcFull }).then(function(){
         window.__wcFull = !window.__wcFull;
+        syncFullUi();
       }).catch(function(){});
       return;
     }
@@ -2662,14 +3452,18 @@
 
     if(!res) return false;
     if(!res.docxOk && !res.txtOk){ toast('导出失败'); return false; }
+    // P0-2：正文里的引用标记照旧，图片按原样搬到同一个目录下的 images/
+    const imgOut=await exportImagesFor(body,res.dest,folder);
+    const imgNote=imgOut.n?('，图 '+imgOut.n+' 张（images/）'):'';
     if(res.docxOk && res.txtOk){
       const dirLabel = res.dest==='workspace' ? (b ? displayDirOf(b) : '工作区/') : 'Download/';
-      toast('已一键导出 '+dirLabel+docxName+' 与 '+txtName);
+      toast('已一键导出 '+dirLabel+docxName+' 与 '+txtName+imgNote);
     }else if(res.docxOk){
-      toast('docx 成功 / txt 失败');
+      toast('docx 成功 / txt 失败'+imgNote);
     }else{
-      toast('docx 失败 / txt 成功');
+      toast('docx 失败 / txt 成功'+imgNote);
     }
+    if(!imgOut.ok && imgOut.msg) toast('图没带全：'+imgOut.msg);
 
     if(res.dest==='download'){
       const saved=await confirmDownloadSaved();
@@ -2700,6 +3494,10 @@
     const blob=buildDocx(c.title||'未命名', indentText(body));
     const dest=await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, {});
     if(!dest) return false;
+    // P0-2：图一起带到旁边 images/，正文引用标记保留
+    const imgOut=await exportImagesFor(body, dest, bookFolderName(b));
+    if(imgOut.n) toast('docx 已导出，另带出 '+imgOut.n+' 张图');
+    else if(!imgOut.ok && imgOut.msg) toast('图没带出来：'+imgOut.msg);
     const now=Date.now();
     c.exportedAt=now;
     if(dest==='workspace') c.sentAt=now;
@@ -2713,7 +3511,10 @@
     const text=chs.map(function(c){ return (c.title||'')+'\n'+indentText(c.content||''); }).join('\n\n');
     const name=safeName(b.title);
     const blob=buildDocx(b.title, text);
-    await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, { suffixMsg:'（'+chs.length+' 章）' });
+    const dest=await writeOrOfferDownload(b, name+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', blob, { suffixMsg:'（'+chs.length+' 章）' });
+    if(!dest) return;
+    const imgOut=await exportImagesFor(text, dest, bookFolderName(b));
+    if(imgOut.n) toast('整本 Word 已导出，另带出 '+imgOut.n+' 张图');
   }
 
   // ---------------- 导出 ----------------
@@ -2755,6 +3556,9 @@
     const content='#'+(c.title||'')+'\n\n'+indentText(body);
     const dest=await writeOrOfferDownload(b, name+'.txt', 'text/plain', content, {});
     if(!dest) return false;
+    // P0-2：txt 里保留引用标记，图片原样导出到旁边 images/
+    const imgOut=await exportImagesFor(body, dest, bookFolderName(b));
+    if(imgOut.n) toast('txt 已导出，另带出 '+imgOut.n+' 张图');
     if(dest==='download'){
       const saved=await confirmDownloadSaved();
       if(!saved) return false;
@@ -3456,6 +4260,8 @@
         '<div class="set-row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
         '<div class="set-row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
         '<div class="set-row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
+        '<div class="set-row"><label>铺满全屏</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
+          '<input id="pWide" type="checkbox">开启（正文铺满整个屏幕宽度，关掉为居中窄版）</label></div>'+
         '<div class="set-row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
         '<div class="set-row"><label>字体</label><select id="pFf">'+
           '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
@@ -3474,7 +4280,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.14（10314）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.0（10407）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -3692,6 +4498,11 @@
     fs.value=S.cfg.fs; setBodyEl.querySelector('#pFsv').textContent=S.cfg.fs;
     lh.value=Math.round(S.cfg.lh*10); setBodyEl.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1);
     mw.value=S.cfg.mw; setBodyEl.querySelector('#pMwv').textContent=S.cfg.mw;
+    const wideCk=setBodyEl.querySelector('#pWide');
+    if(wideCk){
+      wideCk.checked=!!S.cfg.wide;
+      wideCk.addEventListener('change',function(){ S.cfg.wide=this.checked; applyCfg(); saveCfg(); });
+    }
     ffsl.value=S.cfg.font;
     const hlSel=setBodyEl.querySelector('#pHl');
     if(hlSel){
@@ -3940,6 +4751,7 @@
     ed.value = nextBody;
     try{ ed.focus(); ed.setSelectionRange(start + textToInsert.length, start + textToInsert.length); }catch(e){}
     programmatic = false;
+    syncLastEdValue();
     ch.content = nextBody;
     mirrorReset();
     scheduleSave();
@@ -4098,7 +4910,8 @@
   const aiState = {
     open:false, running:false, round:0, maxRound:1,
     chId:null, text:'', sentences:[], issues:[], selectedIdx:-1,
-    streamChars:0, error:null, errKind:null
+    streamChars:0, error:null, errKind:null,
+    hlText:null, hlIdx:-1, hlRange:null, jumpTimer:0   // P2-2：词级高亮缓存 + 键盘弹起后的补滚动定时器
   };
 
   function trimTextSpan(raw, from, to){
@@ -4147,6 +4960,8 @@
 
   function closeAiDrawer(){
     aiState.open = false;
+    if(aiState.jumpTimer){ clearTimeout(aiState.jumpTimer); aiState.jumpTimer = 0; }
+    aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;   // P2-2：收起后高亮缓存作废
     if(aiDrawerEl){ aiDrawerEl.classList.remove('on'); aiDrawerEl.innerHTML = ''; }
     mirrorSetPadBottom(0);
     mirrorSchedule();
@@ -4167,20 +4982,99 @@
     return { start:Math.min(sent.start, cur.length), end:Math.min(sent.end, cur.length) };
   }
 
+  // v1.4.0 P2-2：把「整句范围」收窄成「出问题的那个词」
+  // 模型的 quote 就是原文片段（原生侧截到 16 字），在句子里找到它就当词用；
+  // 找不到就返回 null（宁可不高亮，也绝不整句/整段框 —— R6）。
+  function locateWordOffset(issue){
+    try{
+      const sp=locateSentenceOffset(issue);
+      if(!sp) return null;
+      const cur=ed.value||'';
+      const sent=cur.slice(sp.start, sp.end);
+      const q=String((issue&&issue.quote)||'').trim();
+      const cands=[];
+      if(q) cands.push(q);
+      if(q){
+        const q2=q.replace(/^[「『“"'（(《【\s\u3000]+/,'').replace(/[」』”"'）)】。，、；：！？!?…\s\u3000]+$/,'');
+        if(q2 && q2!==q) cands.push(q2);
+        const q3=String(q.split(/[…\u2026]|\.\.\./)[0]||'').trim();
+        if(q3 && q3!==q && q3!==q2) cands.push(q3);
+      }
+      for(let i=0;i<cands.length;i++){
+        const t=cands[i];
+        if(!t) continue;
+        const at=sent.indexOf(t);
+        if(at>=0){
+          const start=sp.start+at;
+          const end=Math.min(sp.end, start+t.length);
+          if(end>start) return { start:start, end:end };
+        }
+      }
+    }catch(e){}
+    return null;
+  }
+
+  // 当前选中那条的词范围：文本或选中项没变就复用缓存，避免每次敲键都重算
+  function selectedWordRange(){
+    try{
+      if(!aiState || !aiState.open) return null;
+      const idx=aiState.selectedIdx;
+      if(idx<0 || idx>=aiState.issues.length) return null;
+      const cur=ed.value||'';
+      if(aiState.hlText===cur && aiState.hlIdx===idx) return aiState.hlRange;
+      aiState.hlText=cur; aiState.hlIdx=idx;
+      aiState.hlRange=locateWordOffset(aiState.issues[idx]);
+      return aiState.hlRange;
+    }catch(e){ return null; }
+  }
+
+  // 只更新列表里的选中态与详情，不重建列表 → 列表 scrollTop 一个像素都不会动
+  function syncAiSelectionUi(){
+    if(!aiDrawerEl) return;
+    const items=aiDrawerEl.querySelectorAll('.ai-item');
+    Array.prototype.forEach.call(items, function(el){
+      const n=parseInt(el.dataset.idx, 10);
+      if(n===aiState.selectedIdx) el.classList.add('on'); else el.classList.remove('on');
+    });
+    const cur=(aiState.selectedIdx>=0 && aiState.selectedIdx<aiState.issues.length) ? aiState.issues[aiState.selectedIdx] : null;
+    if(!cur) return;
+    let det=aiDrawerEl.querySelector('.ai-detail');
+    if(!det){
+      det=document.createElement('div');
+      det.className='ai-detail';
+      const foot=aiDrawerEl.querySelector('.ai-foot');
+      if(foot && foot.parentNode===aiDrawerEl) aiDrawerEl.insertBefore(det, foot);
+      else aiDrawerEl.appendChild(det);
+    }
+    det.innerHTML=(cur.quote?('原文：「'+esc(cur.quote)+'」　'):'')+(cur.suggest?('参考建议：'+esc(cur.suggest)):'');
+  }
+
   function selectAiIssue(idx, focusEditor){
     if(idx < 0 || idx >= aiState.issues.length) return;
     aiState.selectedIdx = idx;
     const issue = aiState.issues[idx];
-    const span = locateSentenceOffset(issue);
+    const word = locateWordOffset(issue);           // 先定位「那个词」
+    aiState.hlText = ed.value||''; aiState.hlIdx = idx; aiState.hlRange = word;   // 写进缓存，镜像层立刻按词重算
+    const span = word || locateSentenceOffset(issue);   // 找不到词就退到句首，只放光标、不给高亮
     if(span){
+      const caret = span.start;
       try{
         ed.focus();
-        ed.setSelectionRange(span.start, span.end);
-        const dh = aiDrawerEl ? aiDrawerEl.offsetHeight : 220;
-        ensureCaretVisible(focusEditor ? 0 : (dh + 18));
+        ed.setSelectionRange(caret, caret);   // 折叠光标：绝不整句选中，按删除只删一个字（R6）
+        const extra = focusEditor ? 0 : ((aiDrawerEl ? aiDrawerEl.offsetHeight : 220) + 18);
+        scrollEditorToOffset(caret, extra);
+        // 键盘弹起会改可视区高度：动画结束后按新高度再对一次位置，只滚一次正数
+        if(aiState.jumpTimer) clearTimeout(aiState.jumpTimer);
+        aiState.jumpTimer = setTimeout(function(){
+          aiState.jumpTimer = 0;
+          if(aiState.open && aiState.selectedIdx===idx && S.chId===aiState.chId){
+            scrollEditorToOffset(caret, focusEditor ? 0 : ((aiDrawerEl ? aiDrawerEl.offsetHeight : 220) + 18));
+          }
+        }, 280);
       }catch(e){}
     }
-    if(!focusEditor) renderAiDrawer();
+    mirrorSchedule();
+    if(!focusEditor) syncAiSelectionUi();
   }
 
   async function ignoreAiIssue(idx){
@@ -4194,6 +5088,7 @@
       });
     }catch(e){}
     aiState.issues.splice(idx, 1);
+    aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;   // 列表结构变了，词范围缓存作废
     if(!aiState.issues.length) aiState.selectedIdx = -1;
     else if(aiState.selectedIdx >= aiState.issues.length) aiState.selectedIdx = aiState.issues.length - 1;
     renderAiDrawer();
@@ -4204,6 +5099,11 @@
     if(!aiDrawerEl) return;
     if(!aiState.open){ aiDrawerEl.classList.remove('on'); return; }
     aiDrawerEl.classList.add('on');
+
+    // P2-2：重建列表会天然把 scrollTop 归零，这里先量一次、写完再按原值还原，保证列表不弹回顶部
+    const listScrollBefore = (function(){
+      try{ const l=aiDrawerEl.querySelector('.ai-list'); return l ? (l.scrollTop||0) : 0; }catch(e){ return 0; }
+    })();
 
     const title = aiState.running
       ? ('查病句（第 ' + aiState.round + '/' + aiState.maxRound + ' 轮分析中…）')
@@ -4221,7 +5121,7 @@
     } else if(!aiState.issues.length){
       statusHtml = '<div class="ai-status">未发现明显病句（正文未作任何修改）。</div>';
     } else {
-      statusHtml = '<div class="ai-status">点击一条定位原文并选中；AI 不会修改正文，请自行斟酌修改。</div>';
+      statusHtml = '<div class="ai-status">点一条 → 正文跳到那个词（只标词、不选整段），列表不动；AI 不会修改正文，请自行斟酌修改。</div>';
     }
 
     const listHtml = aiState.issues.map(function(it, i){
@@ -4263,6 +5163,10 @@
       footHtml;
 
     if(aiDrawerEl){
+      try{
+        const l=aiDrawerEl.querySelector('.ai-list');
+        if(l && listScrollBefore>0) l.scrollTop=listScrollBefore;
+      }catch(e){}
       mirrorSetPadBottom(((aiDrawerEl.offsetHeight || 220) + 24));
     }
     mirrorSchedule();
@@ -4290,13 +5194,14 @@
     if(btnSelf) btnSelf.addEventListener('click', function(){
       const targetIdx = aiState.selectedIdx >= 0 ? aiState.selectedIdx : 0;
       const issue = aiState.issues[targetIdx];
-      const span = locateSentenceOffset(issue);
+      const word = issue ? locateWordOffset(issue) : null;
+      const span = word || locateSentenceOffset(issue);   // P2-2：同样只落词，不整句选中
       closeAiDrawer();
       if(span){
         try{
           ed.focus();
-          ed.setSelectionRange(span.start, span.end);
-          ensureCaretVisible();
+          ed.setSelectionRange(span.start, span.start);
+          scrollEditorToOffset(span.start, 0);
         }catch(e){}
       }else{
         try{ ed.focus(); }catch(e){}
@@ -4419,6 +5324,7 @@
         }
 
         aiState.issues = collected.slice();
+        aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;   // P2-2：结果换了，词范围缓存作废
         if(!multiRound || (r >= 2 && !roundNew.length) || collected.length >= maxIssues){
           break;
         }
@@ -4807,6 +5713,7 @@
       c.status==='done'
         ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
         : { label:'定稿', fn:function(){ finalize(); }},
+      { label:'定稿箱（草稿箱 › 定稿箱 › 保存箱）', fn:function(){ openFinalBox(); }},
       { label:'一键导出（.docx + .txt）', fn:function(){ exportOneClick(c.id); }},
       { label:'分开导出 ▸', fn:function(){ showExportSplitSheet(c); }},
       { label:'更多 ▸', fn:function(){ showExtraMoreSheet(); }}
@@ -4816,6 +5723,10 @@
   $('#btnFinal').addEventListener('click',finalize);
   $('#btnUndo').addEventListener('click',doUndo);
   $('#btnRedo').addEventListener('click',doRedo);
+  $('#btnSave').addEventListener('click',manualSave);
+  $('#btnImg').addEventListener('click',insertImage);
+
+  $('#snapEntry').addEventListener('click',openSnapshots);
   $('#btnBookMore').addEventListener('click',function(){ if(S.bookId) bookMenu(S.bookId); });
   $('#btnBackup').addEventListener('click',function(){
     const acts=[
@@ -4936,6 +5847,7 @@
       e.preventDefault();
       const a=ed.selectionStart, b=ed.selectionEnd;
       ed.setRangeText('\n\u3000\u3000',a,b,'end');
+      syncLastEdValue();
       pushHist(snap);
       mirrorSchedule();
       scheduleSave();
@@ -4945,12 +5857,24 @@
     }
   });
 
+  ed.addEventListener('beforeinput',function(e){
+    // P2-1：记下这次输入之前的状态，用来判断「是不是用户自己在删」
+    try{
+      _preInput={ len:(ed.value||'').length, type:String((e&&e.inputType)||'') };
+    }catch(err){ _preInput=null; }
+  });
+
   ed.addEventListener('input',function(){
-    if(programmatic) return;
+    if(programmatic){ syncLastEdValue(); return; }
+    const pre=_preInput; _preInput=null;
+    const prevLen=(pre && typeof pre.len==='number') ? pre.len : (_lastEdValue||'').length;
+    const delType=!!(pre && /^delete/i.test(pre.type||''));
     captureEditCtx();
+    ensureBottomBlankLine(prevLen, delType);
     mirrorSchedule();
     if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
     scheduleSave();
+    syncLastEdValue();
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
     else ensureCaretVisible();
   });

@@ -239,19 +239,32 @@ public final class SafWorkspaceHelper {
     }
 
     private static String ensureSubdir(ContentResolver cr, Uri treeUri, String rootDocId, String dirName) throws Exception {
-        String safeDir = AtomicFileOps.safeFileSegment(dirName, "未命名");
-        DocEntry existing = findChildByName(cr, treeUri, rootDocId, safeDir);
-        if (existing != null) {
-            if (DocumentsContract.Document.MIME_TYPE_DIR.equals(existing.mime)) {
-                return existing.id;
+        // v1.4.0 P0-2：支持 "《书名》/images" 这种多级子目录（插图随正文一起导出）
+        String raw = dirName == null ? "" : dirName;
+        String[] parts = raw.split("/");
+        String parentId = rootDocId;
+        boolean createdAny = false;
+        for (String part : parts) {
+            if (part == null) continue;
+            String safeDir = AtomicFileOps.safeFileSegment(part, "");
+            if (safeDir.isEmpty()) continue;
+            DocEntry existing = findChildByName(cr, treeUri, parentId, safeDir);
+            if (existing != null && DocumentsContract.Document.MIME_TYPE_DIR.equals(existing.mime)) {
+                parentId = existing.id;
+                continue;
             }
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId);
+            Uri created = DocumentsContract.createDocument(cr, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, safeDir);
+            if (created == null) {
+                throw new IllegalStateException("无法创建工作区子目录: " + safeDir);
+            }
+            parentId = DocumentsContract.getDocumentId(created);
+            createdAny = true;
         }
-        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId);
-        Uri created = DocumentsContract.createDocument(cr, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, safeDir);
-        if (created == null) {
-            throw new IllegalStateException("无法创建工作区子目录: " + safeDir);
+        if (!createdAny && parts.length == 0) {
+            throw new IllegalStateException("无法创建工作区子目录: " + dirName);
         }
-        return DocumentsContract.getDocumentId(created);
+        return parentId;
     }
 
     private static void writeDocumentBytes(ContentResolver cr, Uri docUri, byte[] bytes) throws Exception {
@@ -489,11 +502,29 @@ public final class SafWorkspaceHelper {
 
     /** Download 公共目录兜底导出（适用于 txt / docx / 备份 json）。 */
     public static JSONObject exportToDownloads(Context ctx, String fileName, String mimeType, byte[] bytes) {
+        return exportToDownloadsInFolder(ctx, "", fileName, mimeType, bytes);
+    }
+
+    /**
+     * v1.4.0 P0-2：导出到 Download 下的子目录（如 Download/《书名》/images/），
+     * 供插图随正文一起导出用，全程走字节数组，不经过 WebView 的 base64 桥。
+     */
+    public static JSONObject exportToDownloadsInFolder(Context ctx, String subDir, String fileName, String mimeType, byte[] bytes) {
         JSONObject res = new JSONObject();
         String safeFile = AtomicFileOps.safeFileSegment(fileName, "export.bin");
         String cleanMime = mimeType == null ? "application/octet-stream" : mimeType;
         int semi = cleanMime.indexOf(';');
         if (semi > 0) cleanMime = cleanMime.substring(0, semi).trim();
+
+        // 子目录逐段清洗，拼成 Download/段1/段2
+        StringBuilder relBuilder = new StringBuilder(Environment.DIRECTORY_DOWNLOADS);
+        if (subDir != null && !subDir.trim().isEmpty()) {
+            for (String part : subDir.split("/")) {
+                String safePart = AtomicFileOps.safeFileSegment(part, "");
+                if (!safePart.isEmpty()) relBuilder.append('/').append(safePart);
+            }
+        }
+        String relPath = relBuilder.toString();
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -501,6 +532,7 @@ public final class SafWorkspaceHelper {
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.Downloads.DISPLAY_NAME, safeFile);
                 cv.put(MediaStore.Downloads.MIME_TYPE, cleanMime);
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, relPath);
                 cv.put(MediaStore.Downloads.IS_PENDING, 1);
 
                 Uri itemUri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
@@ -522,13 +554,14 @@ public final class SafWorkspaceHelper {
                     throw ex;
                 }
             } else {
-                File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                AtomicFileOps.ensureDir(dlDir);
-                File target = new File(dlDir, safeFile);
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), relPath.replace(Environment.DIRECTORY_DOWNLOADS + "/", ""));
+                AtomicFileOps.ensureDir(dir);
+                File target = new File(dir, safeFile);
                 AtomicFileOps.writeSyncedBytes(target, bytes);
             }
             res.put("ok", true);
             res.put("file", safeFile);
+            res.put("dir", relPath);
         } catch (Exception e) {
             try {
                 res.put("ok", false);
