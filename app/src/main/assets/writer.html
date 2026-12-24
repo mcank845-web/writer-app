@@ -5092,12 +5092,13 @@
         '<div class="set-row"><label>状态</label><span id="setDbgStatus" style="flex:1;color:var(--sub);font-size:12.5px">未开启</span><button id="setDbgRefresh" type="button">刷新</button></div>'+
         '<div class="set-row"><label>Token</label><span id="setDbgToken" style="flex:1;color:var(--sub);font-family:ui-monospace,monospace;font-size:12.5px">—</span><button id="setDbgCopy" type="button" style="display:none">复制 Token</button></div>'+
         '<div class="set-row"><label>已处理请求</label><span id="setDbgReqs" style="flex:1;color:var(--sub)">0</span></div>'+
+        '<div class="set-row"><label>回归自检</label><span style="flex:1;color:var(--sub)">用 window.__dev 跑一遍核心能力校验（不改正式稿）</span><button id="setDbgRunReg" type="button">运行回归</button></div>'+
         '<div id="setDbgErr" style="display:none;padding:6px 12px 10px;color:var(--danger);font-size:12px"></div>'+
         '<div class="set-row" style="font-size:11.5px;color:var(--sub);line-height:1.5">默认关闭；每次冷启动或关服务后旧 Token 立即失效。仅绑定 127.0.0.1:17890。</div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.20（20020）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.21（20021）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -7096,7 +7097,49 @@
         else toast('请先开启本地调试服务');
       }catch(e){ toast('复制 Token 失败'); }
     });
+    const regBtn = $('#setDbgRunReg');
+    if(regBtn){
+      regBtn.addEventListener('click', async function(){
+        if(!window.__dev || typeof window.__dev.runRegression!=='function') return toast('回归入口不可用');
+        const rep = await window.__dev.runRegression();
+        openRegressionReportModal(rep);
+      });
+    }
     refreshDebugServerUi();
+  }
+
+  function openRegressionReportModal(rep){
+    if(document.querySelector('#regReportMask')) return;
+    const cases = (rep && Array.isArray(rep.cases)) ? rep.cases : [];
+    const ok = !!(rep && rep.ok);
+    const total = (rep && rep.total) || cases.length;
+    const passed = (rep && rep.passed) || 0;
+    const failed = (rep && rep.failed) || 0;
+    const rowsHtml = cases.map(function(c){
+      const badge = c.ok ? '<span style="color:var(--ok)">PASS</span>' : '<span style="color:var(--danger)">FAIL</span>';
+      return '<div style="padding:6px 0;border-bottom:1px dashed var(--bd);font-size:12.5px">'+
+        '<div style="display:flex;justify-content:space-between;gap:8px"><b>'+esc(c.id+' · '+c.name)+'</b>'+badge+'</div>'+
+        '<div style="font-size:11.5px;color:var(--sub);margin-top:2px">'+esc(c.detail||'')+'</div>'+
+      '</div>';
+    }).join('');
+    const mask = document.createElement('div');
+    mask.className='mask'; mask.id='regReportMask';
+    mask.style.alignItems='center'; mask.style.padding='16px';
+    const card = document.createElement('div');
+    card.className='modal-card';
+    card.style.maxWidth='520px'; card.style.maxHeight='86vh';
+    card.style.display='flex'; card.style.flexDirection='column';
+    card.innerHTML=
+      '<h3>开发者回归自检报告</h3>'+
+      '<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:'+(ok?'var(--ok)':'var(--danger)')+';font-size:13px;font-weight:600;margin-bottom:8px">'+
+        (ok ? ('全部通过：'+passed+'/'+total+' 项（耗时 '+((rep&&rep.elapsedMs)||0)+' ms）') : ('发现失败：'+failed+'/'+total+' 项'))+
+      '</div>'+
+      '<div style="overflow-y:auto;flex:1 1 auto;padding-right:4px">'+rowsHtml+'</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="pri" id="regRepClose" type="button">关闭</button></div>';
+    mask.appendChild(card);
+    mask.addEventListener('click',function(e){ if(e.target===mask) mask.remove(); });
+    card.querySelector('#regRepClose').addEventListener('click',function(){ mask.remove(); });
+    document.body.appendChild(mask);
   }
 
   let devTapCount=0, devTapTimer=null;
@@ -10154,7 +10197,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.20', versionCode:20020 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.21', versionCode:20021 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
@@ -10337,10 +10380,107 @@
           }
         }
       },
+      runRegression: async function(opts){
+        const t0 = Date.now();
+        const cases = [];
+        const origView = _devPageName();
+        const origBookId = S.bookId || '';
+        const origChId = S.chId || '';
+        function rec(id, name, fn){
+          return Promise.resolve().then(fn).then(function(detail){
+            cases.push({ id:id, name:name, ok:true, detail:String(detail||'ok') });
+          }).catch(function(e){
+            cases.push({ id:id, name:name, ok:false, detail:String((e&&e.message)||e||'failed') });
+          });
+        }
+        try{
+          await rec('R01', '调试能力与版本元数据', function(){
+            const v = devApi.version();
+            const h = devApi.help();
+            if(!v || v.app!=='io.github.mcank845.writer.dev') throw new Error('bad package');
+            if(!h || !Array.isArray(h.cmds) || h.cmds.length < 20) throw new Error('missing cmds');
+            return v.versionName + ' / ' + v.versionCode + ' · cmds=' + h.cmds.length;
+          });
+          await rec('R02', '页面路由切换（书架/记忆/对话/设置）', function(){
+            ['shelf','mem','chat','set'].forEach(function(vn){
+              const r = devApi.goto(vn);
+              if(!r || !r.ok || _devPageName()!==vn) throw new Error('goto '+vn+' failed');
+            });
+            return 'shelf/mem/chat/set ok';
+          });
+          await rec('R03', 'AI 悬浮窗（打开/状态/关闭，不改正文）', async function(){
+            if(typeof openAiFloatWin!=='function' || typeof closeAiFloatWin!=='function') throw new Error('missing float fns');
+            const bid = S.bookId || (S.books[0] && S.books[0].id) || '';
+            if(bid){
+              await openAiFloatWin(bid);
+              const st1 = devApi.state();
+              if(!st1.floatOpen) throw new Error('float failed to open');
+              closeAiFloatWin();
+              const st2 = devApi.state();
+              if(st2.floatOpen) throw new Error('float failed to close');
+              return 'open+close verified';
+            }
+            return 'float fns ready (no book on shelf)';
+          });
+          await rec('R04', '查病句切句 + B4 提示词 V2 + B9 字符级收窄', function(){
+            const p = buildCheckSystem('auto');
+            if(p.indexOf('只根据下面给出的句子本身判断') < 0) throw new Error('B4 V2 missing');
+            const sents = splitChapterSentences('第一句测试。第二句他因该走了。\n第三句无误。');
+            if(!Array.isArray(sents) || sents.length < 3) throw new Error('splitChapterSentences len='+(sents&&sents.length));
+            const nr = siftCharNarrow('他因该走了。', 0, 5, { quote:'他因该走了', suggest:'他应该走了', kind:'错别字' });
+            const sub = '他因该走了。'.slice(nr.start, nr.end);
+            if(sub !== '因' && sub !== '因该') throw new Error('expected 因/因该 got ' + sub);
+            return 'B4_V2 + sents=' + sents.length + ' + narrow=' + sub;
+          });
+          await rec('R05', '摘要上下文/时机/冲突检查/范围压缩函数就绪', function(){
+            if(typeof openBookConflictCheck!=='function' || typeof openRangeCompressModal!=='function' || typeof collectChapterAnnotations!=='function'){
+              throw new Error('missing core AI/export fn');
+            }
+            return 'summaryMode=' + ((S.cfg&&S.cfg.summaryMode)||'manual') + ' lag=' + ((S.cfg&&S.cfg.summaryLagX)||5) + ' every=' + ((S.cfg&&S.cfg.summaryEveryX)||5);
+          });
+          await rec('R06', '每日预算上限（B3）与 AI 自主提醒（B7）配置', function(){
+            const lim = dailyBudgetLimit();
+            if(typeof ensureAiBudgetOk!=='function' || typeof scheduleAutoProofCheck!=='function') throw new Error('missing budget/proof fns');
+            return 'dailyBudget=' + (lim>0?lim:'unlim') + ' autoProof=' + !!(S.cfg&&S.cfg.autoProofOn);
+          });
+          await rec('R07', 'AI 成本看板（B11）账本聚合', async function(){
+            const r = await bridgeCall('aiLedger', { limit: 10 });
+            if(!r || !r.ok || typeof r.monthCost!=='number' || !Array.isArray(r.byModel)) throw new Error('ledger schema invalid');
+            return 'today='+Number(r.todayCost||0).toFixed(4)+' month='+Number(r.monthCost||0).toFixed(4)+' models='+r.byModel.length;
+          });
+          await rec('R08', '插图容量护栏（B12）双上限检测', async function(){
+            const r = await bridgeCall('imageStats', {});
+            if(!r || !r.ok || !(r.singleMaxBytes>=8*1024*1024) || !(r.totalMaxBytes>=128*1024*1024)) throw new Error('bad image caps');
+            return 'single='+Math.round(r.singleMaxBytes/1048576)+'MB total='+Math.round(r.totalMaxBytes/1048576)+'MB';
+          });
+          await rec('R09', '保存箱只读恢复演练（B13）不改正文', async function(){
+            const r = await bridgeCall('snapshotDrill', { chapterId: '' });
+            if(!r || !r.ok || r.mutatedRealData !== false) throw new Error('drill check failed');
+            return 'checked=' + (r.totalSnapshots||0) + ' failed=' + (r.failedCount||0);
+          });
+          await rec('R10', '镜像层关键防回归参数校验', function(){
+            if(MIRROR_VIRTUAL_CHARS < 100000) throw new Error('MIRROR_VIRTUAL_CHARS too low');
+            if(typeof logViewportProbe!=='function' || typeof logCaretProbe!=='function') throw new Error('probes missing');
+            return 'virtualThresh=' + MIRROR_VIRTUAL_CHARS + ' probes=ok';
+          });
+        }finally{
+          try{
+            if(origView==='edit' && origChId && S.chapters[origChId]) await openChapter(origChId);
+            else if(origView==='book' && origBookId) await openBook(origBookId);
+            else if(origView==='set') openSettingsPage();
+            else if(origView==='mem'){ show(vMem); }
+            else if(origView==='chat'){ ensureChatInitialized(); show(vChat); }
+            else show(vShelf);
+          }catch(e){}
+        }
+        const passed = cases.filter(function(x){ return x.ok; }).length;
+        const failed = cases.length - passed;
+        return { ok:(failed===0), total:cases.length, passed:passed, failed:failed, elapsedMs:(Date.now()-t0), cases:cases };
+      },
       help: function(){
         return {
           ok:true,
-          cmds:['state','version','goto','openBook','openChapter','click','type','append','text','query','waitFor','active','canClick','lastToast','scrollTo','listBooks','listChapters','log','eval','help']
+          cmds:['state','version','goto','openBook','openChapter','click','type','append','text','query','waitFor','active','canClick','lastToast','scrollTo','listBooks','listChapters','log','eval','help','runRegression']
         };
       }
     };
@@ -10363,6 +10503,8 @@
         let res;
         if(cmd==='state' || cmd==='version' || cmd==='active' || cmd==='lastToast' || cmd==='help' || cmd==='listBooks'){
           res = fn();
+        }else if(cmd==='runRegression'){
+          res = fn(a);
         }else if(cmd==='goto'){
           res = fn(typeof a==='string' ? a : (a.view||''));
         }else if(cmd==='openBook' || cmd==='listChapters'){

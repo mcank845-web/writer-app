@@ -55,7 +55,7 @@ public final class DevDebugServer {
             "state", "version", "click", "type", "append", "text", "query",
             "goto", "openBook", "openChapter", "waitFor", "log", "eval",
             "help", "active", "canClick", "lastToast", "scrollTo",
-            "listBooks", "listChapters"
+            "listBooks", "listChapters", "runRegression"
     )));
 
     public interface JsDispatcher {
