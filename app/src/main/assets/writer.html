@@ -10,6 +10,7 @@
   :root{
     --bg:#f5ecd9; --fg:#2b2620; --bar:#faf4e7; --bd:rgba(0,0,0,.12);
     --sub:#8a7f6d; --acc:#a67c52; --danger:#b3261e; --ok:#5c7a4a;
+    --card:#fbf6ea;
     --fs:18px; --lh:1.9; --mw:40em;
     --pad-x:26px; --pad-l:calc(var(--pad-x) + env(safe-area-inset-left)); --pad-r:calc(var(--pad-x) + env(safe-area-inset-right));
     --ff:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
@@ -99,6 +100,8 @@
   .sheet .sheet-list{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1 1 auto;min-height:0;padding-right:6px}
   .sheet .sheet-list::-webkit-scrollbar{width:4px}
   .sheet .sheet-list::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:2px}
+  /* bindSheetScrollHint 会给 .sheet 切 scrollable：没到底时加深外阴影提示还能滚（不盖住列表内容） */
+  .sheet.scrollable{box-shadow:0 -14px 34px rgba(0,0,0,.26)}
   .sheet .sheet-cancel{flex:none;margin-top:4px}
   .sheet button{display:block;width:100%;text-align:center;border:none;border-radius:10px;
     padding:14px;font-size:16px;margin:4px 0}
@@ -164,8 +167,6 @@
   .ai-foot button{flex:1;padding:10px;font-size:14px}
   .ai-in{flex:1;min-width:0;font-family:inherit;font-size:13.5px;padding:7px 9px;border-radius:8px;
     border:1px solid var(--bd);background:transparent;color:var(--fg)}
-  .ai-ledger{margin-top:10px;padding-top:10px;border-top:1px solid var(--bd);font-size:12px;color:var(--sub);line-height:1.6}
-  .ai-ledger-row{padding:4px 0;border-bottom:1px dashed var(--bd)}
   .tabbar{display:flex;align-items:stretch;flex:none;width:100%;background:var(--bar);
     border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom);
     height:calc(56px + env(safe-area-inset-bottom))}
@@ -435,7 +436,7 @@
   <main><div class="list"><div class="form" id="itemForm"></div></div></main>
 </div>
 
-<div class="mask" id="catNewMask" style="display:none">
+<div class="mask" id="catNewMask" data-persist="1" style="display:none">
   <div class="sheet" style="max-height:90vh;overflow:auto">
     <div class="sh"><span id="catNewTitle">新建大类</span>
       <button id="btnCatNewClose" style="float:right;border:none;background:transparent;color:var(--sub);font-size:15px">✕</button>
@@ -454,7 +455,7 @@
   </div>
 </div>
 
-<div class="thd-mask" id="thdMask">
+<div class="thd-mask" id="thdMask" data-persist="1">
   <div class="thd" id="thdPanel">
     <div class="thd-head">
       <span class="tt" id="thdTitle">伏笔</span>
@@ -465,7 +466,7 @@
   </div>
 </div>
 
-<div class="mask" id="thdNewMask" style="display:none">
+<div class="mask" id="thdNewMask" data-persist="1" style="display:none">
   <div class="sheet" style="max-height:90vh;overflow:auto">
     <div class="sh">记一条伏笔</div>
     <div style="padding:2px 16px 16px">
@@ -656,6 +657,7 @@
   }
 
   function mirrorRenderVirtual(lines,ranges,text){
+    if(!ed || (ed.clientHeight||0)<60) return;
     const wkey=(ed.offsetWidth||ed.clientWidth)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.mw+'|'+S.cfg.font;
     let hs=mirrorState.heights, texts=mirrorState.texts;
     let needAll=(mirrorState.widthKey!==wkey)||hs.length!==lines.length;
@@ -680,9 +682,9 @@
     const tops=new Array(lines.length);
     let acc=0;
     for(let i=0;i<lines.length;i++){ tops[i]=acc; acc+=hs[i]; }
-    const st=ed.scrollTop||0, vh=ed.clientHeight||0;
+    const st=ed.scrollTop||0, vh=Math.max(ed.clientHeight||0, 320);
     const i0=mirrorFindIndex(tops,st);
-    const i1=mirrorFindIndex(tops,st+Math.max(vh,1));
+    const i1=mirrorFindIndex(tops,st+vh);
     const padSeg=devGet('windowSegments');
     const a=Math.max(0,i0-padSeg);
     const b=Math.min(lines.length-1,i1+padSeg);
@@ -700,13 +702,26 @@
     mirrorSyncScroll();
   }
 
+  function isKeyboardLikelyVisible(){
+    try{
+      if(document.activeElement===ed) return true;
+      if(window.visualViewport && window.innerHeight && window.visualViewport.height < window.innerHeight*0.85) return true;
+    }catch(e){}
+    return false;
+  }
+
   function mirrorRenderNow(){
     if(!ed||!edMirrorEl) return;
     try{
       if(!vEdit || !vEdit.classList.contains('on')) return;
+      if((ed.clientHeight||0)<60) return;
       const text=ed.value||'';
       const lines=mirrorSplitLines(text);
       const ranges=mirrorRanges();
+      if(isKeyboardLikelyVisible() && text.length<20000){
+        mirrorRenderFull(lines,ranges,text);
+        return;
+      }
       if(text.length>MIRROR_VIRTUAL_CHARS && mirrorCanMeasure()){
         mirrorRenderVirtual(lines,ranges,text);
       }else{
@@ -1259,6 +1274,8 @@
     r.setProperty('--mw',S.cfg.mw+'em');
     r.setProperty('--bg',t.bg);
     r.setProperty('--fg',t.fg);
+    r.setProperty('--card',t.id==='dark'?'#23211e':'#fbf6ea');
+    r.setProperty('--bar',t.id==='dark'?'rgba(28,27,24,.94)':'rgba(247,239,217,.94)');
     r.setProperty('--ff',FONTS[S.cfg.font]||FONTS.system);
     const meta=document.querySelector('meta[name=theme-color]');
     if(meta) meta.setAttribute('content',t.bg);
@@ -1505,10 +1522,10 @@
       const df=(typeof b.draftCount==='number')?b.draftCount:chs.filter(function(c){ return c.status!=='done'; }).length;
       const bs=boxSize();
       const bxLabel=bs>0?('稿箱 '+bx+'/'+bs):('稿箱 '+bx);
-      return '<div class="item" data-id="'+b.id+'">'+
+      return '<div class="item" data-id="'+esc(b.id)+'">'+
         '<div class="t">'+esc(b.title)+'</div>'+
         '<div class="s">'+bxLabel+(df?' · 草稿 '+df:'')+' · '+w+' 字</div>'+
-        '<button class="more" data-more="book" data-id="'+b.id+'">⋯</button>'+
+        '<button class="more" data-more="book" data-id="'+esc(b.id)+'">⋯</button>'+
       '</div>';
     }).join('');
     Array.prototype.forEach.call(bookListEl.querySelectorAll('.item'),function(el){
@@ -1549,12 +1566,12 @@
     chListEl.innerHTML=chs.map(function(c){
       const done=c.status==='done';
       const w=(typeof c.content==='string')?cn(c.content):(Number(c.words)||0);
-      return '<div class="item" data-id="'+c.id+'">'+
-        '<div class="no">'+(c.seq||'')+'</div>'+
+      return '<div class="item" data-id="'+esc(c.id)+'">'+
+        '<div class="no">'+esc(c.seq||'')+'</div>'+
         '<div class="t">'+esc(c.title||'未命名')+'</div>'+
         '<span class="badge '+(done?'b-done':'b-draft')+'">'+(done?'定稿':'草稿')+'</span>'+
         '<div class="s">'+w+'</div>'+
-        '<button class="more" data-more="ch" data-id="'+c.id+'">⋯</button>'+
+        '<button class="more" data-more="ch" data-id="'+esc(c.id)+'">⋯</button>'+
       '</div>';
     }).join('');
     Array.prototype.forEach.call(chListEl.querySelectorAll('.item'),function(el){
@@ -1583,53 +1600,89 @@
   }
   function goShelfInternal(){ closeAiDrawer(); flushSave(); S.bookId=null; S.chId=null; renderShelf(); show(vShelf); }
   function goBookInternal(){ closeAiDrawer(); flushSave(); S.chId=null; renderBook(); show(vBook); }
-  let _caretMirror=null;
   function ensureCaretVisible(extraBottom){
     try{
-      if(!vEdit || !vEdit.classList.contains('on') || !ed || !ed.clientHeight) return;
-      if(!_caretMirror){
-        _caretMirror=document.createElement('div');
-        _caretMirror.style.cssText='position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box';
-        document.body.appendChild(_caretMirror);
-      }
+      if(!vEdit || !vEdit.classList.contains('on') || !ed || !edMirrorEl || !ed.clientHeight) return;
       const st=window.getComputedStyle?window.getComputedStyle(ed):null;
-      if(st){
-        _caretMirror.style.width=ed.clientWidth+'px';
-        _caretMirror.style.fontFamily=st.fontFamily;
-        _caretMirror.style.fontSize=st.fontSize;
-        _caretMirror.style.lineHeight=st.lineHeight;
-        _caretMirror.style.letterSpacing=st.letterSpacing;
-        _caretMirror.style.padding=st.padding;
-      }
+      const lineH=parseFloat((st&&st.lineHeight)||'34')||34;
       const pos=typeof ed.selectionEnd==='number'?ed.selectionEnd:ed.value.length;
       const before=ed.value.slice(0,pos);
-      _caretMirror.textContent=before;
-      const mark=document.createElement('span');
-      mark.textContent='\u200b';
-      _caretMirror.appendChild(mark);
-      const lineH=parseFloat((st&&st.lineHeight)||'34')||34;
-      const caretTop=mark.offsetTop;
+      let segIdx=0;
+      for(let i=0;i<before.length;i++){ if(before.charCodeAt(i)===10) segIdx++; }
+      let caretTop=0;
+      if(mirrorState.mode==='virtual' && Array.isArray(mirrorState.tops) && segIdx<mirrorState.tops.length){
+        caretTop=mirrorState.tops[segIdx];
+      }else{
+        const segs=edMirrorEl.querySelectorAll('.ed-p');
+        if(segs && segs.length){
+          const segEl=segs[Math.min(segIdx, segs.length-1)];
+          if(segEl) caretTop=segEl.offsetTop||0;
+        }else{
+          caretTop=segIdx*lineH;
+        }
+      }
       const caretBottom=caretTop+lineH;
       const padExtra=(Number(extraBottom)>0)?Number(extraBottom):0;
-      const keepBottom=Math.max(48, Math.round(lineH*1.8))+padExtra;
-      const maxVisibleBottom=ed.scrollTop+ed.clientHeight-keepBottom;
-      if(caretBottom>maxVisibleBottom){
-        ed.scrollTop=Math.max(0, caretBottom-ed.clientHeight+keepBottom);
-      }else if(caretTop<ed.scrollTop+16){
-        ed.scrollTop=Math.max(0, caretTop-16);
+      const topLimit=ed.scrollTop+lineH;
+      const botLimit=ed.scrollTop+ed.clientHeight-lineH-padExtra;
+      if(caretTop<topLimit){
+        ed.scrollTop=Math.max(0, caretTop-lineH);
+      }else if(caretBottom>botLimit){
+        ed.scrollTop=Math.max(0, caretBottom+lineH+padExtra-ed.clientHeight);
       }
     }catch(e){}
   }
+  // 静态弹窗（#catNewMask / #thdNewMask / #thdMask）DOM 常驻，返回键只能隐藏、绝不 remove；
+  // 只有动态创建的 .mask（sheet / showAlertDialog）才允许删。data-persist="1" 是静态标记。
+  function maskIsShown(el){
+    if(!el) return false;
+    try{
+      if(el.classList && el.classList.contains('on')) return true;
+      const d=(el.style && el.style.display) || '';
+      return d!=='' && d!=='none';
+    }catch(e){ return false; }
+  }
+  function isStaticMask(el){
+    // 三个静态弹窗在启动时就拿到引用（catNewMaskEl / thdNewMaskEl / thdMaskEl），
+    // 用身份比较比读 data-persist 稳：DOM 上仍保留 data-persist="1" 作为语义标记。
+    return !!el && (el===catNewMaskEl || el===thdNewMaskEl || el===thdMaskEl);
+  }
+  function staticMaskShown(el){
+    return !!el && maskIsShown(el);
+  }
+  function dynamicMasksShown(){
+    const out=[];
+    try{
+      const els=document.querySelectorAll('.mask');
+      for(let i=0;i<els.length;i++){
+        const el=els[i];
+        if(isStaticMask(el)) continue;
+        // 动态 mask 由 sheet()/showAlertDialog() 创建，挂上 body 就显示（CSS 默认 flex），
+        // 没有内联 display，所以这里只排除被显式隐藏的，不能套静态那套 display 判定。
+        const d=(el.style && el.style.display) || '';
+        if(d==='none') continue;
+        out.push(el);
+      }
+    }catch(e){}
+    return out;
+  }
   window.__writerCanGoBack = function(){
     if(chatSideMaskEl && chatSideMaskEl.classList.contains('on')) return true;
-    if(document.querySelector('.mask')) return true;
+    if(staticMaskShown(thdNewMaskEl)) return true;
+    if(staticMaskShown(catNewMaskEl)) return true;
+    if(staticMaskShown(thdMaskEl)) return true;
+    if(dynamicMasksShown().length) return true;
     if(aiState && aiState.open) return true;
     return currentView() !== 'shelf';
   };
   window.__writerGoBack = function(){
     if(chatSideMaskEl && chatSideMaskEl.classList.contains('on')){ closeChatSidebar(); return true; }
-    const masks = document.querySelectorAll('.mask');
-    if(masks.length){ masks[masks.length-1].remove(); return true; }
+    // 静态弹窗按层级从高到低关，只隐藏不删
+    if(staticMaskShown(thdNewMaskEl)){ closeThreadNew(); return true; }
+    if(staticMaskShown(catNewMaskEl)){ closeCatNew(); return true; }
+    if(staticMaskShown(thdMaskEl)){ closeThreadDrawer(); return true; }
+    const dynMasks = dynamicMasksShown();
+    if(dynMasks.length){ dynMasks[dynMasks.length-1].remove(); return true; }
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     const cur = currentView();
     if(cur==='item'){ backFromItem(); return true; }
@@ -1662,8 +1715,20 @@
     if(bm) bm.scrollTop=0;
     renderBook(); show(vBook);
   }
+  function normalizeImportedContent(s){
+    let t = String(s||'').replace(/\r\n?/g,'\n');
+    t = t.replace(/[ \t\u3000]+$/gm,'');
+    t = t.replace(/\n{3,}/g,'\n\n');
+    t = t.replace(/^(?:[ \t\u3000]*\n)+/,'');
+    t = t.replace(/[ \t\u3000\n]+$/,'');
+    return t;
+  }
+
+  let openChapSeq=0;
   async function openChapter(id){
-    flushSave();
+    const mySeq=++openChapSeq;
+    await flushSave();
+    if(mySeq!==openChapSeq) return;
     if(!hasNativeBridge()){ try{ history.pushState({v:'edit'},''); navDepth++; }catch(e){} }
     S.chId=id;
     const c=S.chapters[id];
@@ -1671,19 +1736,23 @@
     if(!X.loadedBodyIds.has(id) && (typeof c.content!=='string' || hasNativeBridge() || window.__WRITER_BRIDGE__)){
       try{
         const lr=await bridgeCall('loadChapter',{ chapterId:id });
+        if(mySeq!==openChapSeq) return;
         if(lr && lr.ok && lr.chapter){ Object.assign(c, lr.chapter); X.loadedBodyIds.add(id); }
         else if(typeof c.content==='string'){ X.loadedBodyIds.add(id); }
       }catch(e){}
     } else if(typeof c.content==='string'){
       X.loadedBodyIds.add(id);
     }
-    let body=c.content||'';
+    if(mySeq!==openChapSeq) return;
+    let body=normalizeImportedContent(c.content||'');
     let indentFixed=false;
     if(!X.readonly){
       if(body.trim()===''){
         if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; indentFixed=true; }
       } else if(!/^[ \t\u3000]/.test(body)){
         body='\u3000\u3000'+body; c.content=body; indentFixed=true;
+      } else if(body!==(c.content||'')){
+        c.content=body;
       }
     }
     ed.value=body;
@@ -1716,11 +1785,13 @@
   var saveTimer=null, pendingTimer=null, dirty=false, pendingDraft=null, saveSeq=0;
   function flushPendingBridge(){
     clearTimeout(pendingTimer);
+    if(X.readonly) return;                 // 只读：不把草稿过桥落盘
     if(!pendingDraft) return;
     const snap = pendingDraft;
     bridgeCall('setPending', snap).catch(function(){});
   }
   function scheduleSave(){
+    if(X.readonly) return;                 // 只读：不写内存草稿、不落盘、不改 dirty
     saveSeq++;
     dirty=true; renderEditStat(' · 未保存');
     if(S.chId){
@@ -2481,6 +2552,103 @@
     return true;
   }
 
+  async function exportOneClick(id){
+    const c=S.chapters[id]; if(!c) return false;
+    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    const body=(S.chId===id&&(ed.value||'').trim())?ed.value:(c.content||'');
+    if(!body.trim()){ toast('这章还是空的'); return false; }
+
+    const title=c.title||'未命名';
+    const name=safeName(title);
+    const docxName=name+'.docx';
+    const txtName=name+'.txt';
+    const docxMime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const docxBlob=buildDocx(title, indentText(body));
+    const txtBody='#'+(c.title||'')+'\n\n'+indentText(body);
+    const folder=bookFolderName(b);
+
+    async function writeWsDocx(){
+      const buf=await docxBlob.arrayBuffer();
+      const b64=bytesToBase64(new Uint8Array(buf));
+      return bridgeCall('writeWorkspace',{ bookFolder:folder, fileName:docxName, mime:docxMime, base64:b64 });
+    }
+    async function writeWsTxt(){
+      return bridgeCall('writeWorkspace',{ bookFolder:folder, fileName:txtName, mime:'text/plain', text:txtBody, addBom:true });
+    }
+    async function writeDlBoth(){
+      const dOk=await saveBlob(docxName, docxBlob);
+      const tOk=await download(txtName, txtBody, 'text/plain', false);
+      return { dest:'download', docxOk:!!dOk, txtOk:!!tOk };
+    }
+    async function writeWsBoth(){
+      let dOk=false, tOk=false;
+      try{ const r1=await writeWsDocx(); dOk=!!(r1&&r1.ok); }catch(e){}
+      try{ const r2=await writeWsTxt(); tOk=!!(r2&&r2.ok); }catch(e){}
+      return { dest:'workspace', docxOk:dOk, txtOk:tOk };
+    }
+
+    let res=null;
+    if(!(hasNativeBridge() || window.__WRITER_BRIDGE__)){
+      res=await writeDlBoth();
+    }else{
+      let firstDocx=null;
+      try{ firstDocx=await writeWsDocx(); }catch(e){}
+      if(firstDocx && firstDocx.ok){
+        X.wsConnected=true; renderWsBar(); if(S.bookId) renderBook();
+        let tOk=false;
+        try{ const r2=await writeWsTxt(); tOk=!!(r2&&r2.ok); }catch(e){}
+        res={ dest:'workspace', docxOk:true, txtOk:tOk };
+      }else{
+        if(firstDocx && firstDocx.notConnected){ X.wsConnected=false; renderWsBar(); if(S.bookId) renderBook(); }
+        res=await new Promise(function(resolve){
+          sheet(X.wsConnected?'写入工作区失败':'工作区未连接或授权已失效', [
+            { label:'授权工作区目录并写入（推荐）', fn:async function(){
+                if(await pickWorkspaceDir()){
+                  resolve(await writeWsBoth());
+                }else{
+                  resolve(null);
+                }
+            }},
+            { label:'改保存到 Download 目录', fn:async function(){
+                resolve(await writeDlBoth());
+            }},
+            { label:'取消', fn:function(){ resolve(null); }}
+          ]);
+        });
+      }
+    }
+
+    if(!res) return false;
+    if(!res.docxOk && !res.txtOk){ toast('导出失败'); return false; }
+    if(res.docxOk && res.txtOk){
+      const dirLabel = res.dest==='workspace' ? (b ? displayDirOf(b) : '工作区/') : 'Download/';
+      toast('已一键导出 '+dirLabel+docxName+' 与 '+txtName);
+    }else if(res.docxOk){
+      toast('docx 成功 / txt 失败');
+    }else{
+      toast('docx 失败 / txt 成功');
+    }
+
+    if(res.dest==='download'){
+      const saved=await confirmDownloadSaved();
+      if(!saved) return false;
+    }
+
+    const prevExportedAt=c.exportedAt, prevSentAt=c.sentAt;
+    const now=Date.now();
+    c.exportedAt=now;
+    if(res.dest==='workspace') c.sentAt=now;
+    const ok=await sPut('chapters',c);
+    if(!ok){
+      c.exportedAt=prevExportedAt;
+      c.sentAt=prevSentAt;
+      markStorageBad();
+      toast('保存导出记录失败');
+      return false;
+    }
+    return true;
+  }
+
   async function exportDocx(id){
     const c=S.chapters[id]; if(!c) return false;
     const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
@@ -2593,19 +2761,6 @@
         updatedAt:c.updatedAt||0, finalizedAt:c.finalizedAt||0
       }
     };
-  }
-  async function exportChapterJSON(id){
-    const c=S.chapters[id]; if(!c) return;
-    const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
-    const data=chapterPayload(c,b);
-    if(!(data.chapter.content||'').trim()) return toast('这章还是空的');
-    const name=safeName(c.title||'未命名');
-    const dest=await writeOrOfferDownload(b, name+'.json', 'application/json', JSON.stringify(data,null,1), { noBom:true });
-    if(!dest) return;
-    const now=Date.now();
-    c.exportedAt=now;
-    if(dest==='workspace') c.sentAt=now;
-    try{ await sPut('chapters',c); }catch(e){}
   }
   async function exportBookJSON(b){
     const chs=await ensureBookFullChapters(b.id);
@@ -2801,7 +2956,11 @@
 
     try{
       if(overwriteMode){
-        const r = await bridgeCall('replaceLibrary', { books:data.books, chapters:data.chapters });
+        const normChs = data.chapters.map(function(ic){
+          if(!ic || typeof ic.content!=='string') return ic;
+          return Object.assign({}, ic, { content: normalizeImportedContent(ic.content) });
+        });
+        const r = await bridgeCall('replaceLibrary', { books:data.books, chapters:normChs });
         if(!r || r.ok!==true) throw new Error('replace-failed');
         S.books=Array.isArray(r.books) ? r.books : data.books.map(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; return nb; });
         S.chapters={}; X.bookLoadedShards={}; X.loadedBodyIds=new Set();
@@ -2874,7 +3033,11 @@
         while(existingChIds.has(newCid)) newCid = uid();
         existingChIds.add(newCid);
 
-        const nc = Object.assign({}, ic, { id:newCid, bookId:mappedBookId });
+        const nc = Object.assign({}, ic, {
+          id:newCid,
+          bookId:mappedBookId,
+          content: typeof ic.content==='string' ? normalizeImportedContent(ic.content) : ic.content
+        });
         delete nc.deletedAt; delete nc.deleteReason;
         addedChapters.push(nc);
         expectedByBook[mappedBookId] = (expectedByBook[mappedBookId]||0) + 1;
@@ -3269,7 +3432,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.9（10309）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.10（10310）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -3395,10 +3558,16 @@
         aiModelIn.focus();
         return;
       }
+      const urlVal = aiUrlIn.value.trim();
+      if(/^http:\/\//i.test(urlVal)){
+        toast('当前版本只支持 https，请改用 https 地址');
+        aiUrlIn.focus();
+        return;
+      }
       const payload = {
         provider: curProvider,
         protocol: curProtocol,
-        baseUrl: aiUrlIn.value.trim(),
+        baseUrl: urlVal,
         model: modelVal,
         multiRound: aiMultiIn.checked
       };
@@ -3517,7 +3686,6 @@
   }
 
   function openAiSettings(){ openSettingsPage(); }
-  function openSettings(){ openSettingsPage(); }
 
   // ---------------- 对话页（块二 + 块三只读工具 + 块四注入正文） ----------------
   const lastEditCtx = { bookId:null, chId:null, selStart:0, selEnd:0 };
@@ -3682,6 +3850,7 @@
 
   /** 块四：全 App 唯一允许 AI 内容进入正文的入口（必须用户长按菜单 + 确认框 + 可撤销）。 */
   async function injectAiTextToChapter(aiText){
+    if(guardReadonly()) return;            // 只读安全模式：注入同样算写操作
     const textToInsert = String(aiText || '');
     if(!textToInsert.trim()){ toast('该消息为空'); return; }
 
@@ -4014,11 +4183,14 @@
     }
 
     const listHtml = aiState.issues.map(function(it, i){
+      // p/s 可能是字符串："12"+1 会拼成 "121"；强转 + 非有限值丢弃，顺带堵住拼 HTML
+      const pos = Math.floor(Number(it && it.p)), sidx = Math.floor(Number(it && it.s));
+      if(!isFinite(pos) || !isFinite(sidx)) return '';
       const on = i === aiState.selectedIdx ? ' on' : '';
       const q = (it.quote || '').trim();
       const qHtml = q ? ('<div class="ai-q">「'+esc(q.slice(0, 12))+'」</div>') : '';
       return '<div class="ai-item'+on+'" data-idx="'+i+'">'+
-        '<div>第 '+(it.p+1)+' 段第 '+(it.s+1)+' 句 · <b>'+esc(it.kind||'其他')+'</b> · '+esc(it.reason||'')+'</div>'+
+        '<div>第 '+(pos+1)+' 段第 '+(sidx+1)+' 句 · <b>'+esc(it.kind||'其他')+'</b> · '+esc(it.reason||'')+'</div>'+
         qHtml+
       '</div>';
     }).join('');
@@ -4491,7 +4663,7 @@
     const prompts={}, params={};
     DEV_PROMPT_KEYS.forEach(function(k){ prompts[k]=devGet(k); });
     DEV_NUM_KEYS.forEach(function(k){ params[k]=devGet(k); });
-    const json=JSON.stringify({ app:'码字台', version:'1.3.9', prompts:prompts, params:params }, null, 2);
+    const json=JSON.stringify({ app:'码字台', version:'1.3.10', prompts:prompts, params:params }, null, 2);
     devIoDialog('导出配置', json, null, '复制');
   }
 
@@ -4550,11 +4722,6 @@
     });
   }
 
-  function openCatPage(){
-    show(vMem);
-    memSetTab('set');
-  }
-
   (function bindItemSaveTop(){
     const b=$('#btnItemSaveTop');
     if(b) b.addEventListener('click', saveItemDetail);
@@ -4583,12 +4750,21 @@
       c.status==='done'
         ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
         : { label:'定稿', fn:function(){ finalize(); }},
-      { label:'直接导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
-      { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
-      { label:'导出给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
-      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }},
-      { label:'横屏（全屏＋转横）', fn:toggleLandscape },
-      { label:'全屏', fn:toggleFull }
+      { label:'一键导出（.docx + .txt）', fn:function(){ exportOneClick(c.id); }},
+      { label:'分开导出 ▸', fn:function(){
+        sheet('分开导出',[
+          { label:'导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
+          { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
+          { label:'传给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
+          { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }}
+        ]);
+      }},
+      { label:'更多 ▸', fn:function(){
+        sheet('更多操作',[
+          { label:'横屏（全屏＋转横）', fn:toggleLandscape },
+          { label:'全屏', fn:toggleFull }
+        ]);
+      }}
     ]);
   });
   $('#btnFinal').addEventListener('click',finalize);
@@ -4758,9 +4934,18 @@
     mirrorState.composing=false;
     mirrorSchedule();
   });
-  window.addEventListener('resize',function(){ mirrorReset(); setTimeout(ensureCaretVisible, 40); });
+  let _resizeMirrorTimer=0;
+  function onViewportResize(){
+    clearTimeout(_resizeMirrorTimer);
+    _resizeMirrorTimer=setTimeout(function(){
+      mirrorReset();
+      mirrorRenderNow();
+      ensureCaretVisible();
+    }, 120);
+  }
+  window.addEventListener('resize', onViewportResize);
   if(window.visualViewport && window.visualViewport.addEventListener){
-    window.visualViewport.addEventListener('resize',function(){ mirrorReset(); setTimeout(ensureCaretVisible, 40); });
+    window.visualViewport.addEventListener('resize', onViewportResize);
   }
   window.addEventListener('popstate',function(){
     navDepth=Math.max(0,navDepth-1);
@@ -5020,7 +5205,7 @@
     const rs=all.filter(function(t){ return !!t.resolved; });
     function row(t){
       const no=t.chapterNo?('第'+t.chapterNo+'章'):'（未记章号）';
-      const rsLine=t.resolved ? ('<span class="rs">已收于第'+(t.resolvedChapterNo||'?')+'章</span>') : '';
+      const rsLine=t.resolved ? ('<span class="rs">已收于第'+esc(t.resolvedChapterNo||'?')+'章</span>') : '';
       return '<div class="thd-item" data-thd="'+esc(t.id)+'">'+
         '<div class="tx"><span class="no">'+esc(no)+'</span>'+esc(t.text)+rsLine+'</div>'+
         (t.resolved?'':'<button class="mk" data-mk="'+esc(t.id)+'">标记已收</button>')+

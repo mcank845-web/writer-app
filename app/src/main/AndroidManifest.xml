@@ -25,7 +25,7 @@
         android:label="码字台"
         android:supportsRtl="true"
         android:theme="@style/WriterTheme"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"

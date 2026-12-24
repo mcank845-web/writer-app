@@ -276,6 +276,7 @@ public final class MainActivity extends Activity {
         if (webView != null) {
             webView.removeJavascriptInterface("WriterNative");
             webView.destroy();
+            webView = null;
         }
         serialIo.shutdown();
         aiNetExecutor.shutdownNow();
@@ -365,9 +366,9 @@ public final class MainActivity extends Activity {
         if (payload == null) {
             jsArg = "null";
         } else if (payload instanceof JSONObject || payload instanceof JSONArray) {
-            jsArg = payload.toString();
+            jsArg = escapeJsText(payload.toString());
         } else {
-            jsArg = JSONObject.quote(String.valueOf(payload));
+            jsArg = jsQuote(String.valueOf(payload));
         }
         final String script = "window.__writerCb && window.__writerCb(" + reqId + "," + ok + "," + jsArg + ")";
         webView.post(() -> {
@@ -377,10 +378,14 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private static String jsQuote(String s) {
-        return JSONObject.quote(s == null ? "" : s)
-                .replace("\u2028", "\\u2028")
+    /** 三处 evaluateJavascript 共用的转义：U+2028/U+2029 在 JS 里是换行符，不转义会截断脚本。 */
+    private static String escapeJsText(String s) {
+        return s.replace("\u2028", "\\u2028")
                 .replace("\u2029", "\\u2029");
+    }
+
+    private static String jsQuote(String s) {
+        return escapeJsText(JSONObject.quote(s == null ? "" : s));
     }
 
     private void sendAiChunk(String reqId, String delta) {
@@ -395,15 +400,47 @@ public final class MainActivity extends Activity {
 
     private void sendAiDone(String reqId, JSONObject result) {
         if (webView == null || result == null) return;
-        final String jsonStr = result.toString()
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029");
+        final String jsonStr = escapeJsText(result.toString());
         final String script = "window.__aiDone && window.__aiDone(" + jsQuote(reqId) + "," + jsonStr + ")";
         webView.post(() -> {
             if (webView != null) {
                 webView.evaluateJavascript(script, null);
             }
         });
+    }
+
+    private void handleDownloadExport(int reqId, String name, String mime, byte[] bytes) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            JSONObject dlPayload = new JSONObject();
+            try {
+                dlPayload.put("name", name);
+                dlPayload.put("mime", mime);
+                dlPayload.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            } catch (org.json.JSONException ignored) {
+            }
+            runOnUiThread(() -> {
+                if (pendingDownloadReqId >= 0) {
+                    sendJsResult(reqId, false, "已有进行中的下载导出请求");
+                    return;
+                }
+                pendingDownloadReqId = reqId;
+                pendingDownloadPayload = dlPayload;
+                requestPermissions(
+                        new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                        REQ_LEGACY_WRITE_PERM
+                );
+            });
+            return;
+        }
+        JSONObject res = SafWorkspaceHelper.exportToDownloads(
+                MainActivity.this,
+                name,
+                mime,
+                bytes
+        );
+        sendJsResult(reqId, true, res);
     }
 
     @SuppressWarnings("deprecation")
@@ -437,6 +474,10 @@ public final class MainActivity extends Activity {
         public void postMessage(int reqId, String op, String jsonPayload) {
             if ("pickWorkspaceDir".equals(op)) {
                 runOnUiThread(() -> {
+                    if (pendingTreeReqId >= 0) {
+                        sendJsResult(reqId, false, "已有进行中的目录选择请求");
+                        return;
+                    }
                     pendingTreeReqId = reqId;
                     try {
                         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -552,16 +593,12 @@ public final class MainActivity extends Activity {
                         WriterAiService.ReadOnlyLibrary roLib = new WriterAiService.ReadOnlyLibrary() {
                             @Override
                             public JSONArray getActiveBooks() {
-                                return store.getActiveBooks();
+                                return store.snapshotActiveBooks();   // 锁内快照，AI 线程只读自己的副本
                             }
 
                             @Override
                             public JSONObject listChapters(String bookId, String shardId) {
-                                try {
-                                    return store.listChapters(bookId, shardId);
-                                } catch (Exception e) {
-                                    return new JSONObject();
-                                }
+                                return store.snapshotChapters(bookId, shardId);   // 同上，不把活体交给后台线程
                             }
 
                             @Override
@@ -677,30 +714,7 @@ public final class MainActivity extends Activity {
                             String name = p.optString("name", "码字库备份.json");
                             String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
                             byte[] bytes = jsonText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                    != PackageManager.PERMISSION_GRANTED) {
-                                JSONObject dlPayload = new JSONObject();
-                                dlPayload.put("name", name);
-                                dlPayload.put("mime", "application/json");
-                                dlPayload.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
-                                runOnUiThread(() -> {
-                                    pendingDownloadReqId = reqId;
-                                    pendingDownloadPayload = dlPayload;
-                                    requestPermissions(
-                                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                                            REQ_LEGACY_WRITE_PERM
-                                    );
-                                });
-                                break;
-                            }
-                            JSONObject res = SafWorkspaceHelper.exportToDownloads(
-                                    MainActivity.this,
-                                    name,
-                                    "application/json",
-                                    bytes
-                            );
-                            sendJsResult(reqId, true, res);
+                            handleDownloadExport(reqId, name, "application/json", bytes);
                             break;
                         }
                         case "sGet": {
@@ -853,27 +867,13 @@ public final class MainActivity extends Activity {
                             break;
                         }
                         case "exportDownload": {
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-                                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                    != PackageManager.PERMISSION_GRANTED) {
-                                runOnUiThread(() -> {
-                                    pendingDownloadReqId = reqId;
-                                    pendingDownloadPayload = p;
-                                    requestPermissions(
-                                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
-                                            REQ_LEGACY_WRITE_PERM
-                                    );
-                                });
-                                break;
-                            }
                             byte[] bytes = Base64.decode(p.optString("base64", ""), Base64.DEFAULT);
-                            JSONObject res = SafWorkspaceHelper.exportToDownloads(
-                                    MainActivity.this,
+                            handleDownloadExport(
+                                    reqId,
                                     p.optString("name", "export.txt"),
                                     p.optString("mime", "text/plain"),
                                     bytes
                             );
-                            sendJsResult(reqId, true, res);
                             break;
                         }
                         case "aiGetCfg": {

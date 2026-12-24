@@ -141,6 +141,24 @@ public final class WriterAiService {
         }
     }
 
+    private static final int MAX_LEDGER_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_LEDGER_LINES = 5000;
+    private static final int KEEP_LEDGER_LINES = 2000;
+    private static final ThreadLocal<java.util.concurrent.atomic.AtomicReference<HttpURLConnection>> CHAT_CONN_SLOT =
+            new ThreadLocal<>();
+    private final java.util.concurrent.atomic.AtomicReference<HttpURLConnection> activeChatConn =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    private static void registerActiveConn(HttpURLConnection conn) {
+        java.util.concurrent.atomic.AtomicReference<HttpURLConnection> ref = CHAT_CONN_SLOT.get();
+        if (ref != null) ref.set(conn);
+    }
+
+    private static void clearActiveConn(HttpURLConnection conn) {
+        java.util.concurrent.atomic.AtomicReference<HttpURLConnection> ref = CHAT_CONN_SLOT.get();
+        if (ref != null) ref.compareAndSet(conn, null);
+    }
+
     interface ChatProvider {
         String chatStream(
                 AiCfg cfg,
@@ -171,7 +189,6 @@ public final class WriterAiService {
 
     private final File aiDir;
     private final File chatDir;
-    private final File memoryDir;
     private final File logRootDir;
     private final File keyFile;
     private final File cfgFile;
@@ -189,7 +206,6 @@ public final class WriterAiService {
     public WriterAiService(File appFilesDir, File logRootDir) {
         this.aiDir = new File(appFilesDir, "ai");
         this.chatDir = new File(appFilesDir, "chat");
-        this.memoryDir = new File(appFilesDir, "memory");
         this.logRootDir = logRootDir;
         this.keyFile = new File(aiDir, "key.txt");
         this.cfgFile = new File(aiDir, "cfg.json");
@@ -205,7 +221,6 @@ public final class WriterAiService {
             AtomicFileOps.ensureDir(aiDir);
             restrictOwnerOnly(aiDir, true);
             AtomicFileOps.ensureDir(chatDir);
-            AtomicFileOps.ensureDir(memoryDir);
         } catch (IOException ignored) {
         }
     }
@@ -227,14 +242,6 @@ public final class WriterAiService {
             Files.setPosixFilePermissions(f.toPath(), perms);
         } catch (Throwable ignored) {
         }
-    }
-
-    private static String presetUrlFor(String provider) {
-        if ("deepseek".equals(provider)) return "https://api.deepseek.com";
-        if ("openai".equals(provider)) return "https://api.openai.com/v1";
-        if ("anthropic".equals(provider)) return "https://api.anthropic.com";
-        if ("bailian".equals(provider)) return "https://dashscope.aliyuncs.com/compatible-mode/v1";
-        return "";
     }
 
     private static String presetProtocolFor(String provider) {
@@ -853,6 +860,7 @@ public final class WriterAiService {
             StringBuilder replyBuf = new StringBuilder();
             try {
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                registerActiveConn(conn);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(cfg.connectTimeoutMs);
                 conn.setReadTimeout(readTimeoutMs(cfg));
@@ -977,12 +985,15 @@ public final class WriterAiService {
                         }
                     } catch (ProviderException pe) {
                         throw pe;
-                    } catch (Exception ignored) {
-                        replyBuf.append(whole);
+                    } catch (JSONException je) {
+                        throw new ProviderException(200, "bad-format", "模型返回非 JSON 格式内容", whole);
+                    } catch (Exception e) {
+                        throw new ProviderException(200, "bad-format", "解析模型响应失败：" + e.getMessage(), whole);
                     }
                 }
                 return replyBuf.toString();
             } finally {
+                clearActiveConn(conn);
                 if (conn != null) {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
@@ -1079,11 +1090,14 @@ public final class WriterAiService {
             StringBuilder replyBuf = new StringBuilder();
             try {
                 conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                registerActiveConn(conn);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(cfg.connectTimeoutMs);
                 conn.setReadTimeout(readTimeoutMs(cfg));
                 conn.setDoInput(true);
                 conn.setDoOutput(true);
+                // Anthropic 官方只认 x-api-key；Authorization: Bearer 兼容部分代理/中转，两个都发
+                conn.setRequestProperty("x-api-key", key);
                 conn.setRequestProperty("Authorization", "Bearer " + key);
                 conn.setRequestProperty("anthropic-version", ANTHROPIC_VERSION);
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
@@ -1105,7 +1119,15 @@ public final class WriterAiService {
                     }
                     body.put("messages", msgs);
                     body.put("stream", true);
-                    body.put("temperature", cfg.temperature);
+                    if (Boolean.TRUE.equals(deepThinkOverride)) {
+                        int budget = Math.min(2048, Math.max(1024, maxTokens / 2));
+                        body.put("thinking", new JSONObject().put("type", "enabled").put("budget_tokens", budget));
+                    } else {
+                        if (Boolean.FALSE.equals(deepThinkOverride)) {
+                            body.put("thinking", new JSONObject().put("type", "disabled"));
+                        }
+                        body.put("temperature", cfg.temperature);
+                    }
                 } catch (JSONException ignored) {
                 }
 
@@ -1169,6 +1191,7 @@ public final class WriterAiService {
                 }
                 return replyBuf.toString();
             } finally {
+                clearActiveConn(conn);
                 if (conn != null) {
                     try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
@@ -1207,6 +1230,8 @@ public final class WriterAiService {
                     conn.setRequestMethod("GET");
                     conn.setConnectTimeout(MODELS_TIMEOUT_MS);
                     conn.setReadTimeout(MODELS_TIMEOUT_MS);
+                    // 与 chatMessagesStream 保持一致：x-api-key 给官方，Bearer 给代理
+                    conn.setRequestProperty("x-api-key", key);
                     conn.setRequestProperty("Authorization", "Bearer " + key);
                     conn.setRequestProperty("anthropic-version", ANTHROPIC_VERSION);
                     int status = conn.getResponseCode();
@@ -1405,6 +1430,16 @@ public final class WriterAiService {
                 || raw.contains("违规"))) {
             return new FailureInfo("rejected", "内容触发安全审核拒绝（rejected），请调整措辞后重试");
         }
+        // 鉴权类必须先于额度类判定：401/403 是 key 或权限问题，归 no-key，
+        // 否则用户会被引导去充值（402 与 credit/quota/billing 才是余额）。
+        if (httpStatus == 401 || httpStatus == 403
+                || lower.contains("invalid_api_key")
+                || lower.contains("incorrect api key")
+                || lower.contains("authentication")
+                || lower.contains("unauthorized")
+                || raw.contains("鉴权")) {
+            return new FailureInfo("no-key", "API Key 鉴权失败（HTTP " + httpStatus + "），请检查密钥与服务商区域");
+        }
         if (httpStatus == 402
                 || raw.contains("余额")
                 || raw.contains("欠费")
@@ -1413,14 +1448,6 @@ public final class WriterAiService {
                 || lower.contains("quota")
                 || lower.contains("billing")) {
             return new FailureInfo("insufficient", "账户余额不足或配额耗尽（HTTP " + httpStatus + " insufficient），请充值后重试");
-        }
-        if (httpStatus == 401 || httpStatus == 403
-                || lower.contains("invalid_api_key")
-                || lower.contains("incorrect api key")
-                || lower.contains("authentication")
-                || lower.contains("unauthorized")
-                || raw.contains("鉴权")) {
-            return new FailureInfo("insufficient", "API Key 鉴权失败（HTTP " + httpStatus + "），请检查密钥与服务商区域");
         }
         if (httpStatus == 400) {
             return new FailureInfo("rejected", "接口拒绝当前请求参数（HTTP 400），请检查模型名或正文内容");
@@ -1470,11 +1497,34 @@ public final class WriterAiService {
                     fos.flush();
                     try { fos.getFD().sync(); } catch (IOException ignored) {}
                 }
+                trimLedgerIfNeeded();
             } catch (Exception e) {
                 AtomicFileOps.writeCrashLog(logRootDir, e);
             }
         }
         return row;
+    }
+
+    private void trimLedgerIfNeeded() {
+        if (!ledgerFile.exists() || !ledgerFile.isFile()) return;
+        try {
+            if (ledgerFile.length() <= MAX_LEDGER_BYTES) return;
+            String raw = new String(AtomicFileOps.readAllBytes(ledgerFile), StandardCharsets.UTF_8);
+            String[] lines = raw.split("\n");
+            List<String> valid = new ArrayList<>();
+            for (String line : lines) {
+                String t = line.trim();
+                if (!t.isEmpty()) valid.add(t);
+            }
+            if (valid.size() <= MAX_LEDGER_LINES && ledgerFile.length() <= MAX_LEDGER_BYTES) return;
+            int start = Math.max(0, valid.size() - KEEP_LEDGER_LINES);
+            StringBuilder sb = new StringBuilder();
+            for (int i = start; i < valid.size(); i++) {
+                sb.append(valid.get(i)).append('\n');
+            }
+            AtomicFileOps.atomicWriteUtf8(ledgerFile, sb.toString());
+        } catch (Exception ignored) {
+        }
     }
 
     private static JSONObject buildFailureResult(
@@ -1784,6 +1834,69 @@ public final class WriterAiService {
     public void cancelChat() {
         AtomicBoolean f = activeChatCancel;
         if (f != null) f.set(true);
+        final HttpURLConnection conn = activeChatConn.getAndSet(null);
+        if (conn != null) {
+            Thread t = new Thread(() -> {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }, "writer-chat-cancel");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    private static final class ToolSafeStreamCallback implements StreamCallback {
+        private final StreamCallback delegate;
+        private final StringBuilder hold = new StringBuilder();
+        private boolean suppressed = false;
+        private boolean streaming = false;
+
+        ToolSafeStreamCallback(StreamCallback delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void onChunk(String reqId, String deltaText) {
+            if (delegate == null || suppressed || deltaText == null || deltaText.isEmpty()) return;
+            if (streaming) {
+                if (deltaText.contains("[[tool:")) {
+                    suppressed = true;
+                    return;
+                }
+                delegate.onChunk(reqId, deltaText);
+                return;
+            }
+            hold.append(deltaText);
+            String cur = hold.toString();
+            String trimmed = cur.trim();
+            if (trimmed.contains("[[tool:")) {
+                suppressed = true;
+                hold.setLength(0);
+                return;
+            }
+            if (trimmed.startsWith("[")) {
+                if (cur.length() >= 16 || cur.indexOf('\n') >= 0) {
+                    streaming = true;
+                    hold.setLength(0);
+                    delegate.onChunk(reqId, cur);
+                }
+                return;
+            }
+            if (trimmed.length() > 0) {
+                streaming = true;
+                hold.setLength(0);
+                delegate.onChunk(reqId, cur);
+            }
+        }
+
+        void flushIfNonTool(String reqId) {
+            if (delegate != null && !suppressed && !streaming && hold.length() > 0) {
+                String cur = hold.toString();
+                hold.setLength(0);
+                if (!cur.contains("[[tool:")) {
+                    delegate.onChunk(reqId, cur);
+                }
+            }
+        }
     }
 
     /** 自由对话（带只读工具循环，最多 3 次工具调用；深度思考开关仅透传 thinking 参数）。 */
@@ -1832,29 +1945,31 @@ public final class WriterAiService {
 
         AtomicBoolean cancelFlag = new AtomicBoolean(false);
         activeChatCancel = cancelFlag;
+        CHAT_CONN_SLOT.set(activeChatConn);
         JSONArray toolReads = new JSONArray();
         int totalReplyChars = 0;
         String finalReply = "";
+        boolean gotFinalAnswer = false;
 
         try {
-            for (int toolRound = 0; toolRound <= MAX_TOOL_ROUNDS; toolRound++) {
+            for (int toolRound = 0; toolRound < MAX_TOOL_ROUNDS; toolRound++) {
                 if (cancelFlag.get()) break;
+                ToolSafeStreamCallback turnCb = new ToolSafeStreamCallback(cb);
                 String rawTurn = providerFor(cfg).chatMessagesStream(
-                        cfg, key, chatSystem, convMsgs, cfg.maxTokens, false, deepThink, cb, reqId, cancelFlag);
+                        cfg, key, chatSystem, convMsgs, cfg.maxTokens, false, deepThink, turnCb, reqId, cancelFlag);
                 totalReplyChars += rawTurn.length();
                 if (cancelFlag.get()) {
+                    turnCb.flushIfNonTool(reqId);
                     finalReply = stripToolLines(rawTurn);
+                    gotFinalAnswer = true;
                     break;
                 }
 
                 Matcher m = TOOL_CALL_PATTERN.matcher(rawTurn);
                 if (!m.find()) {
+                    turnCb.flushIfNonTool(reqId);
                     finalReply = stripToolLines(rawTurn);
-                    break;
-                }
-
-                if (toolRound >= MAX_TOOL_ROUNDS) {
-                    finalReply = "我查了几次还没找到，你能说得更具体吗";
+                    gotFinalAnswer = true;
                     break;
                 }
 
@@ -1868,6 +1983,11 @@ public final class WriterAiService {
                         "【只读工具返回 " + toolName + "】\n" + toolResult +
                         "\n请基于上述读取结果继续回答；若未找到可纠正参数再查一次，严禁修改或编造正文。"));
                 promptChars += toolResult.length();
+            }
+
+            if (!gotFinalAnswer && !cancelFlag.get()) {
+                finalReply = "我查了几次还没找到，你能说得更具体吗";
+                if (cb != null) cb.onChunk(reqId, finalReply);
             }
 
             if (cancelFlag.get() && finalReply.isEmpty()) {
@@ -1908,6 +2028,8 @@ public final class WriterAiService {
             JSONObject usage = buildAndAppendLedger("chat", cfg.model, promptChars, totalReplyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
             return buildFailureResult("offline", 0, msg, usage, true);
         } finally {
+            CHAT_CONN_SLOT.remove();
+            activeChatConn.set(null);
             if (activeChatCancel == cancelFlag) activeChatCancel = null;
         }
     }
@@ -1918,15 +2040,6 @@ public final class WriterAiService {
     }
 
     /** 执行白名单只读工具（list_books / list_chapters / read_chapter），严禁任何写入。 */
-    static String executeReadOnlyTool(
-            String toolName,
-            String argsJson,
-            ReadOnlyLibrary lib,
-            JSONArray toolReadsOut
-    ) {
-        return executeReadOnlyTool(toolName, argsJson, lib, toolReadsOut, READ_CHAPTER_MAX_CHARS);
-    }
-
     static String executeReadOnlyTool(
             String toolName,
             String argsJson,
@@ -2038,7 +2151,7 @@ public final class WriterAiService {
                 JSONObject ch = loaded.optJSONObject("chapter");
                 String title = ch.optString("title", "未命名");
                 int seq = ch.optInt("seq", targetSeq > 0 ? targetSeq : 0);
-                String content = ch.optString("content", "");
+                String content = normalizeChapterText(ch.optString("content", ""));
                 int words = WriterFileStore.countWords(content);
                 int cap = readMaxChars > 0 ? readMaxChars : READ_CHAPTER_MAX_CHARS;
                 if (content.length() > cap) {
@@ -2065,6 +2178,17 @@ public final class WriterAiService {
         } catch (Exception e) {
             return "{\"error\":\"工具执行异常\"}";
         }
+    }
+
+    /** D2：送 AI 前规范化章节文本（压连续空行、去行尾空白与首尾空行，保留段首全角空格缩进）。 */
+    public static String normalizeChapterText(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String t = s.replace("\r\n", "\n").replace("\r", "\n");
+        t = t.replaceAll("(?m)[ \\t\\u3000]+$", "");
+        t = t.replaceAll("\\n{3,}", "\n\n");
+        t = t.replaceAll("^(?:[ \\t\\u3000]*\\n)+", "");
+        t = t.replaceAll("[ \\t\\u3000\\n]+$", "");
+        return t;
     }
 
     private static final class BookMatch {

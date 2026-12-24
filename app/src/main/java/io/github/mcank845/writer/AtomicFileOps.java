@@ -191,7 +191,30 @@ public final class AtomicFileOps {
         return cleaned.isEmpty() ? fallback : cleaned;
     }
 
-    public static void writeCrashLog(File rootDir, Throwable t) {
+    /**
+     * 日志专用原子写：tmp 名带线程 id + nanoTime。
+     * 原来用固定 "<name>.tmp"，两线程同时写会互相覆盖 / 删掉对方的 tmp；
+     * 这里每次用独立 tmp，写完 rename 覆盖目标，失败就清掉自己的 tmp。
+     * 两个日志入口都加类锁：writeWarnLog 是读-改-写，光换 tmp 名还会丢行。
+     */
+    private static synchronized void atomicWriteLogFile(File target, String text) throws IOException {
+        File parent = target.getParentFile();
+        ensureDir(parent);
+        File tmp = new File(parent, target.getName() + "-"
+                + Thread.currentThread().getId() + "-" + System.nanoTime() + ".tmp");
+        try {
+            writeSyncedBytes(tmp, text.getBytes(StandardCharsets.UTF_8));
+            moveReplace(tmp, target);
+        } catch (IOException e) {
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+            throw e;
+        }
+    }
+
+    public static synchronized void writeCrashLog(File rootDir, Throwable t) {
         try {
             File logsDir = new File(rootDir, "logs");
             ensureDir(logsDir);
@@ -200,13 +223,13 @@ public final class AtomicFileOps {
             pw.println("UTC=" + System.currentTimeMillis());
             t.printStackTrace(pw);
             pw.flush();
-            atomicWriteUtf8(new File(logsDir, "crash-latest.txt"), sw.toString());
+            atomicWriteLogFile(new File(logsDir, "crash-latest.txt"), sw.toString());
         } catch (Throwable ignored) {
         }
     }
 
     /** 记录警告/诊断日志到 logs/store-warn.log（只追加最新几十条，避免无限膨胀）。 */
-    public static void writeWarnLog(File rootDir, String tag, String msg) {
+    public static synchronized void writeWarnLog(File rootDir, String tag, String msg) {
         try {
             File logsDir = new File(rootDir, "logs");
             ensureDir(logsDir);
@@ -219,7 +242,7 @@ public final class AtomicFileOps {
                 }
             }
             String line = utcPlus8Ymd(System.currentTimeMillis()) + " [" + tag + "] " + msg + "\n";
-            atomicWriteUtf8(warnFile, prev + line);
+            atomicWriteLogFile(warnFile, prev + line);
         } catch (Throwable ignored) {
         }
     }

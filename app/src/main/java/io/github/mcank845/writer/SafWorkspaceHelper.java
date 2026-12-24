@@ -125,10 +125,6 @@ public final class SafWorkspaceHelper {
         return out;
     }
 
-    public static void saveTreePermission(Context ctx, Uri treeUri) {
-        saveTreePermissionResult(ctx, treeUri);
-    }
-
     private static String formatTreeLabel(Uri treeUri) {
         try {
             String docId = DocumentsContract.getTreeDocumentId(treeUri);
@@ -269,6 +265,26 @@ public final class SafWorkspaceHelper {
                 return;
             }
         } catch (UnsupportedOperationException | SecurityException ignored) {
+        }
+        try (ParcelFileDescriptor pfd = cr.openFileDescriptor(docUri, "w")) {
+            if (pfd != null) {
+                try (FileOutputStream fos = new FileOutputStream(pfd.getFileDescriptor())) {
+                    try { fos.getChannel().truncate(0); } catch (java.io.IOException ignored) {}
+                    fos.write(bytes);
+                    fos.flush();
+                    fos.getFD().sync();
+                }
+                return;
+            }
+        } catch (UnsupportedOperationException | SecurityException ignored) {
+        }
+        try (OutputStream os = cr.openOutputStream(docUri, "wt")) {
+            if (os != null) {
+                os.write(bytes);
+                os.flush();
+                return;
+            }
+        } catch (UnsupportedOperationException | SecurityException | IllegalArgumentException ignored) {
         }
         try (OutputStream os = cr.openOutputStream(docUri, "w")) {
             if (os == null) throw new IllegalStateException("无法打开输出流写入工作区文件");

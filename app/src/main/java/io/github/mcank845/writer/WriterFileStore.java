@@ -612,19 +612,6 @@ public final class WriterFileStore {
         return null;
     }
 
-    private Set<String> deletedBookIds() {
-        Set<String> set = new HashSet<>();
-        JSONArray books = indexState.optJSONArray("books");
-        if (books == null) return set;
-        for (int i = 0; i < books.length(); i++) {
-            JSONObject b = books.optJSONObject(i);
-            if (b != null && b.optLong("deletedAt", 0) > 0) {
-                set.add(b.optString("id", ""));
-            }
-        }
-        return set;
-    }
-
     /** 基于某本书全部分片重算单书预存摘要（小成本保障绝不漂移）。 */
     private void recomputeBookSummaryFromShards(JSONObject book) throws JSONException {
         String bookId = book.optString("id", "");
@@ -809,6 +796,30 @@ public final class WriterFileStore {
             }
         }
         return out;
+    }
+
+    /**
+     * 只读快照：给后台 AI 线程一份独立副本。
+     * 必须在锁内复制——org.json 的 JSONObject/JSONArray 不是线程安全的，遍历 indexState 活体时
+     * 若 serialIo 线程正在 sPut/sDel/applyBookSummaryDelta 改同一棵树，会抛
+     * ConcurrentModificationException 或读到半截数据。
+     * 语义 = "请求开始那一刻"的书库；请求期间用户改章不影响本次结果（也不锁写，保存不因此变慢）。
+     */
+    public synchronized JSONArray snapshotActiveBooks() {
+        try {
+            return new JSONArray(getActiveBooks().toString());
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    /** listChapters 的同款快照：章节元数据与 shards 数组都复制，AI 线程不碰活体。 */
+    public synchronized JSONObject snapshotChapters(String bookId, String requestedShardId) {
+        try {
+            return new JSONObject(listChapters(bookId, requestedShardId).toString());
+        } catch (Exception e) {
+            return new JSONObject();
+        }
     }
 
     /** 仅供 Java 测试与全库备份内部调用；前端严禁在启动时调用，改走 listChapters/loadChapter。 */
@@ -1363,23 +1374,25 @@ public final class WriterFileStore {
                 for (int i = 0; i < books.length(); i++) {
                     JSONObject b = books.optJSONObject(i);
                     if (b != null && id.equals(b.optString("id", ""))) {
-                        // 保留磁盘端维护的分片列表与摘要字段（防止前端旧内存副本覆盖分片汇总）
-                        if (!value.has("shards") && b.has("shards")) value.put("shards", b.get("shards"));
-                        if (!value.has("chaptersCount") && b.has("chaptersCount")) value.put("chaptersCount", b.getInt("chaptersCount"));
-                        if (!value.has("words") && b.has("words")) value.put("words", b.getLong("words"));
-                        if (!value.has("boxCount") && b.has("boxCount")) value.put("boxCount", b.getInt("boxCount"));
-                        if (!value.has("draftCount") && b.has("draftCount")) value.put("draftCount", b.getInt("draftCount"));
-                        if (!value.has("deletedCount") && b.has("deletedCount")) value.put("deletedCount", b.getInt("deletedCount"));
-                        if (!value.has("maxSeq") && b.has("maxSeq")) value.put("maxSeq", b.getInt("maxSeq"));
+                        JSONObject merged = new JSONObject(value.toString());
+                        // 强制保留磁盘端维护的分片列表与摘要字段（防止前端旧内存副本覆盖分片汇总）
+                        if (b.has("shards")) merged.put("shards", b.get("shards"));
+                        if (b.has("chaptersCount")) merged.put("chaptersCount", b.getInt("chaptersCount"));
+                        if (b.has("words")) merged.put("words", b.getLong("words"));
+                        if (b.has("boxCount")) merged.put("boxCount", b.getInt("boxCount"));
+                        if (b.has("draftCount")) merged.put("draftCount", b.getInt("draftCount"));
+                        if (b.has("deletedCount")) merged.put("deletedCount", b.getInt("deletedCount"));
+                        if (b.has("maxSeq")) merged.put("maxSeq", b.getInt("maxSeq"));
 
                         long existingDel = b.optLong("deletedAt", 0);
-                        if (existingDel > 0 && value.optLong("deletedAt", 0) <= 0) {
-                            value.put("deletedAt", existingDel);
+                        if (existingDel > 0 && merged.optLong("deletedAt", 0) <= 0) {
+                            merged.put("deletedAt", existingDel);
                             if (b.has("deleteReason")) {
-                                value.put("deleteReason", b.optString("deleteReason", "user"));
+                                merged.put("deleteReason", b.optString("deleteReason", "user"));
                             }
                         }
-                        books.put(i, value);
+                        books.put(i, merged);
+                        value = merged;
                         replaced = true;
                         break;
                     }
@@ -1756,7 +1769,6 @@ public final class WriterFileStore {
             return res;
         }
         try {
-            Set<String> keepRecycleIds = new HashSet<>();
             JSONArray nextBooks = new JSONArray();
             Map<String, List<JSONObject>> byBook = new LinkedHashMap<>();
 
@@ -1805,7 +1817,6 @@ public final class WriterFileStore {
                                 if (cm == null) continue;
                                 String cid = cm.optString("id", "");
                                 if (cm.optLong("deletedAt", 0) > 0 && !newIds.contains(cid)) {
-                                    keepRecycleIds.add(cid);
                                     if (!oldDeleted && byBook.containsKey(obid)) {
                                         deletedChaptersOfActiveBook.add(cm);
                                     }
