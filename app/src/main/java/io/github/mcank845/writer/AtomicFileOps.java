@@ -114,6 +114,21 @@ public final class AtomicFileOps {
     }
 
     /**
+     * 批量导入专用快速原子写入：写 .tmp -> flush -> rename（跳过单文件 fsync 与 .bak，由外层批次在写分片和 index.json 时统一 fsync）。
+     */
+    public static void atomicWriteUtf8Batch(File target, String text) throws IOException {
+        File parent = target.getParentFile();
+        ensureDir(parent);
+        byte[] nextBytes = text.getBytes(StandardCharsets.UTF_8);
+        File tmp = new File(parent, target.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(nextBytes);
+            fos.flush();
+        }
+        moveReplace(tmp, target);
+    }
+
+    /**
      * 原子读取：主文件缺失或校验失败时，自动尝试从 .bak 恢复并写回主文件。
      */
     public static ReadResult atomicReadWithFallback(File target, TextValidator validator) {
@@ -188,6 +203,36 @@ public final class AtomicFileOps {
             atomicWriteUtf8(new File(logsDir, "crash-latest.txt"), sw.toString());
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 记录警告/诊断日志到 logs/store-warn.log（只追加最新几十条，避免无限膨胀）。 */
+    public static void writeWarnLog(File rootDir, String tag, String msg) {
+        try {
+            File logsDir = new File(rootDir, "logs");
+            ensureDir(logsDir);
+            File warnFile = new File(logsDir, "store-warn.log");
+            String prev = "";
+            if (warnFile.exists() && warnFile.isFile()) {
+                prev = new String(readAllBytes(warnFile), StandardCharsets.UTF_8);
+                if (prev.length() > 16384) {
+                    prev = prev.substring(prev.length() - 16384);
+                }
+            }
+            String line = utcPlus8Ymd(System.currentTimeMillis()) + " [" + tag + "] " + msg + "\n";
+            atomicWriteUtf8(warnFile, prev + line);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 将 src 原子复制到 dst（不写 dst.bak，专门用于维护 index.json.safe 等安全副本）。 */
+    public static void atomicCopyFile(File src, File dst) throws IOException {
+        if (src == null || !src.exists() || !src.isFile()) return;
+        byte[] bytes = readAllBytes(src);
+        File parent = dst.getParentFile();
+        ensureDir(parent);
+        File tmp = new File(parent, dst.getName() + ".tmp");
+        writeSyncedBytes(tmp, bytes);
+        moveReplace(tmp, dst);
     }
 
     public static String consumeLastCrashSummary(File rootDir) {

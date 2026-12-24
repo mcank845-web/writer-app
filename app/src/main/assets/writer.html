@@ -145,6 +145,7 @@
     <span class="ws-link" id="wsStatusBtn">工作区：检测中</span>
     <span class="ws-act" id="recycleEntry">回收站</span>
   </div>
+  <div class="migwarn" id="roBanner" style="font-weight:600"></div>
   <div class="migwarn" id="migWarn">你没有导入旧备份，之前的稿子不会自动出现。（点此导入旧备份 .json）</div>
   <main><div class="list" id="bookList"></div></main>
 </div>
@@ -192,8 +193,12 @@
   const bookListEl=$('#bookList'), chListEl=$('#chList'), boxBar=$('#boxBar');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
 
-  // ---------------- 存储适配层（文件后端桥，无浏览器存储） ----------------
-  const X = { mode:'file', storageError:false, ready:false, wsConnected:false, wsLabel:'' };
+  // ---------------- 存储适配层（文件后端桥，v1.2.6 分片懒加载 + 只读保护） ----------------
+  const X = {
+    mode:'file', storageError:false, ready:false, wsConnected:false, wsLabel:'',
+    readonly:false, loadError:null, orphanChapters:0,
+    bookLoadedShards:{}, loadingShard:{}, loadedBodyIds:new Set()
+  };
   let _reqSeq = 1;
   const _pendingReqs = {};
   const _memFallback = { books:[], chapters:{}, meta:{}, pending:null };
@@ -245,8 +250,11 @@
   function memHandle(op, p){
     if(op==='initSnapshot'){
       return Promise.resolve({
+        schemaVersion:2,
+        readonly:false,
+        loadError:null,
+        orphanChapters:0,
         books:_memFallback.books.filter(function(b){ return !b.deletedAt; }),
-        chapters:Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; }).filter(function(c){ return !c.deletedAt; }),
         cfg:_memFallback.meta.cfg || null,
         lastBackup:_memFallback.meta.lastBackup || null,
         importRollback:_memFallback.meta.importRollback || null,
@@ -258,12 +266,33 @@
         wsConnected:false,
         wsLabel:'',
         recoveredFromBak:false,
+        recoveredFromSafe:false,
         lastCrash:null
       });
     }
+    if(op==='listChapters'){
+      const bid=p.bookId||'';
+      const chs=Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; })
+        .filter(function(c){ return c && c.bookId===bid && !c.deletedAt; })
+        .sort(function(a,b){ return (a.seq||0)-(b.seq||0); });
+      return Promise.resolve({ ok:true, bookId:bid, shardId:'0001', nextShardId:null, shards:chs.length?['0001']:[], chapters:chs, hasMore:false });
+    }
+    if(op==='loadChapter'){
+      const c=_memFallback.chapters[p.chapterId];
+      return Promise.resolve(c && !c.deletedAt ? { ok:true, chapter:c } : { ok:false, msg:'not-found' });
+    }
+    if(op==='getExistingIds'){
+      return Promise.resolve({
+        bookIds:_memFallback.books.map(function(b){ return b.id; }),
+        chapterIds:Object.keys(_memFallback.chapters)
+      });
+    }
+    if(op==='verifyLibrary'){
+      return Promise.resolve({ ok:true, allMatch:true, totalMissing:0, diffs:[] });
+    }
     if(op==='sAll'){
       if(p.store==='books') return Promise.resolve(_memFallback.books.filter(function(b){ return !b.deletedAt; }));
-      if(p.store==='chapters') return Promise.resolve(Object.keys(_memFallback.chapters).map(function(k){ return _memFallback.chapters[k]; }).filter(function(c){ return !c.deletedAt; }));
+      if(p.store==='chapters') return Promise.resolve([]);
       return Promise.resolve([]);
     }
     if(op==='sGet'){
@@ -349,7 +378,23 @@
     return Promise.resolve({ ok:false, notConnected:true, reason:'no-native-bridge' });
   }
 
+  function guardReadonly(){
+    if(!X.readonly) return false;
+    toast(X.loadError ? ('只读安全模式：'+X.loadError) : '当前处于只读安全模式，请先处理索引异常');
+    return true;
+  }
+  function syncBookSummaryFromResp(r){
+    if(r && r.bookSummary && r.bookSummary.id){
+      const idx=S.books.findIndex(function(b){ return b && b.id===r.bookSummary.id; });
+      if(idx>=0) Object.assign(S.books[idx], r.bookSummary);
+    }
+  }
   async function sAll(store){
+    if(store==='chapters'){
+      try{ console.error('[DEPRECATED] sAll("chapters") 已停用，请改用 listChapters/loadChapter'); }catch(e){}
+      await bridgeCall('sAll', { store:store }).catch(function(){});
+      return [];
+    }
     const r = await bridgeCall('sAll', { store:store });
     return Array.isArray(r) ? r : [];
   }
@@ -358,17 +403,31 @@
     return r || undefined;
   }
   async function sPut(store, v){
+    if(X.readonly) return false;
     const r = await bridgeCall('sPut', { store:store, value:v });
     if(!r || r.ok !== true){
+      if(r && r.readonly){
+        X.readonly=true; X.loadError=r.msg||X.loadError||'只读安全模式';
+        renderWsBar();
+        return false;
+      }
       X.storageError = true;
       return false;
     }
+    syncBookSummaryFromResp(r);
     X.storageError = false;
     return true;
   }
   async function sDel(store, k, reason){
+    if(X.readonly) return false;
     const r = await bridgeCall('sDel', { store:store, key:k, reason:reason||'user' });
+    if(r && r.readonly){
+      X.readonly=true; X.loadError=r.msg||X.loadError||'只读安全模式';
+      renderWsBar();
+      return false;
+    }
     if(r && typeof r.recycleCount === 'number') S.recycleCount = r.recycleCount;
+    syncBookSummaryFromResp(r);
     return !!(r && r.ok);
   }
 
@@ -449,8 +508,61 @@
     }
     const re=$('#recycleEntry');
     if(re) re.textContent='回收站'+(S.recycleCount?'（'+S.recycleCount+'）':'');
+    const ro=$('#roBanner');
+    if(ro){
+      if(X.readonly){
+        ro.textContent = X.loadError
+          ? ('只读安全模式：'+X.loadError+'（已禁用全部写入操作，保护现有文件不被覆盖）')
+          : ('只读安全模式：发现 '+X.orphanChapters+' 个章文件但书库索引为空（点此从文件重建索引）');
+        ro.style.cursor = (!X.loadError && X.orphanChapters>0) ? 'pointer' : 'default';
+        ro.classList.add('on');
+      } else {
+        ro.textContent='';
+        ro.classList.remove('on');
+      }
+    }
     const mw=$('#migWarn');
-    if(mw) mw.classList.toggle('on', !!(S.migrationSkipped && !S.books.length));
+    if(mw) mw.classList.toggle('on', !!(!X.readonly && S.migrationSkipped && !S.books.length));
+  }
+  function promptOrphanRepair(count){
+    if(document.querySelector('#orphanModal')) return;
+    const mask=document.createElement('div'); mask.className='mask'; mask.id='orphanModal';
+    mask.style.alignItems='center'; mask.style.padding='16px';
+    const card=document.createElement('div'); card.className='modal-card';
+    card.innerHTML=
+      '<h3>书库索引异常（只读安全模式）</h3>'+
+      '<p>发现 '+count+' 个章文件但书库索引为空。是否从文件重建索引？</p>'+
+      '<div class="btns">'+
+        '<button class="pri" id="orphanRebuildBtn">重建索引</button>'+
+        '<button id="orphanKeepRoBtn">暂不处理（只读）</button>'+
+      '</div>';
+    mask.appendChild(card);
+    document.body.appendChild(mask);
+    card.querySelector('#orphanRebuildBtn').addEventListener('click', async function(){
+      const btn=this; btn.disabled=true; btn.textContent='正在重建…';
+      try{
+        const r=await bridgeCall('repairIndex',{});
+        if(r && r.ok){
+          mask.remove();
+          X.readonly=false; X.loadError=null; X.orphanChapters=0;
+          S.books=Array.isArray(r.books)?r.books:[];
+          S.chapters={}; X.bookLoadedShards={}; X.loadedBodyIds=new Set();
+          S.recycleCount=Number(r.recycleCount)||0;
+          renderShelf(); show(vShelf);
+          showAlertDialog('索引重建完成', '已重建：'+(r.bookCount||0)+' 本书 / '+(r.chapterCount||0)+' 章。');
+        }else{
+          btn.disabled=false; btn.textContent='重建索引';
+          toast('重建索引失败：'+((r&&r.msg)||'未知错误'));
+        }
+      }catch(e){
+        btn.disabled=false; btn.textContent='重建索引';
+        toast('重建索引出错');
+      }
+    });
+    card.querySelector('#orphanKeepRoBtn').addEventListener('click', function(){
+      mask.remove();
+      toast('已保持只读安全模式，禁止写入');
+    });
   }
   // v1.1：写入失败不许静默
   function markStorageBad(){
@@ -476,9 +588,87 @@
     const meta=document.querySelector('meta[name=theme-color]');
     if(meta) meta.setAttribute('content',t.bg);
   }
-  async function saveCfg(){ try{ await sPut('meta',{k:'cfg',v:S.cfg}); }catch(e){} }
+  async function saveCfg(){ if(guardReadonly()) return; try{ await sPut('meta',{k:'cfg',v:S.cfg}); }catch(e){} }
 
   // ---------------- 数据 ----------------
+  async function ensureBookShard(bookId, shardId){
+    const book=S.books.filter(function(b){ return b && b.id===bookId; })[0];
+    if(!book) return null;
+    if(!X.bookLoadedShards[bookId]) X.bookLoadedShards[bookId]=new Set();
+    const shards=Array.isArray(book.shards)?book.shards:[];
+    let target=shardId;
+    if(!target){
+      for(let i=0;i<shards.length;i++){
+        if(!X.bookLoadedShards[bookId].has(shards[i])){ target=shards[i]; break; }
+      }
+    }
+    if(!target && shards.length && X.bookLoadedShards[bookId].size>=shards.length) return null;
+    if(X.loadingShard[bookId]) return null;
+    X.loadingShard[bookId]=true;
+    try{
+      const r=await bridgeCall('listChapters',{ bookId:bookId, shardId:target||'' });
+      if(r && r.ok){
+        if(r.bookSummary) Object.assign(book, r.bookSummary);
+        if(Array.isArray(r.shards)) book.shards=r.shards;
+        if(r.shardId) X.bookLoadedShards[bookId].add(r.shardId);
+        (r.chapters||[]).forEach(function(cm){
+          if(!cm || cm.deletedAt) return;
+          const prev=S.chapters[cm.id];
+          if(prev && X.loadedBodyIds.has(cm.id) && typeof prev.content==='string'){
+            const savedBody=prev.content;
+            Object.assign(prev, cm, { content:savedBody });
+          }else{
+            S.chapters[cm.id]=cm;
+          }
+        });
+        if((!r.chapters || !r.chapters.length) && r.hasMore && r.nextShardId){
+          X.loadingShard[bookId]=false;
+          return await ensureBookShard(bookId, r.nextShardId);
+        }
+      }
+      return r;
+    }catch(e){
+      return null;
+    }finally{
+      X.loadingShard[bookId]=false;
+    }
+  }
+  function hasUnloadedShards(bookId){
+    const book=S.books.filter(function(b){ return b && b.id===bookId; })[0];
+    if(!book || !Array.isArray(book.shards) || !book.shards.length) return false;
+    const loaded=X.bookLoadedShards[bookId];
+    return !loaded || loaded.size < book.shards.length;
+  }
+  async function ensureAllBookShards(bookId){
+    const book=S.books.filter(function(b){ return b && b.id===bookId; })[0];
+    if(!book || !Array.isArray(book.shards) || !book.shards.length) return;
+    if(!X.bookLoadedShards[bookId]) X.bookLoadedShards[bookId]=new Set();
+    for(const sid of book.shards){
+      if(!X.bookLoadedShards[bookId].has(sid)){
+        await ensureBookShard(bookId, sid);
+      }
+    }
+  }
+  async function ensureChaptersBodies(chs){
+    for(const c of chs){
+      if(!c) continue;
+      if(!X.loadedBodyIds.has(c.id) && (typeof c.content!=='string' || hasNativeBridge() || window.__WRITER_BRIDGE__)){
+        try{
+          const lr=await bridgeCall('loadChapter',{ chapterId:c.id });
+          if(lr && lr.ok && lr.chapter){ Object.assign(c, lr.chapter); X.loadedBodyIds.add(c.id); }
+          else if(typeof c.content==='string'){ X.loadedBodyIds.add(c.id); }
+        }catch(e){}
+      } else if(typeof c.content==='string'){
+        X.loadedBodyIds.add(c.id);
+      }
+    }
+  }
+  async function ensureBookFullChapters(bookId){
+    await ensureAllBookShards(bookId);
+    const chs=chaptersOf(bookId);
+    await ensureChaptersBodies(chs);
+    return chs;
+  }
   function chaptersOf(bookId){
     return Object.keys(S.chapters).map(function(k){ return S.chapters[k]; })
       .filter(function(c){ return c && c.bookId===bookId && !c.deletedAt; })
@@ -600,25 +790,26 @@
 
   function renderShelf(){
     S.books.sort(function(a,b){ return (b.updatedAt||0)-(a.updatedAt||0); });
-    let total=0, chCount=0, boxCount=0;
+    let total=0;
     S.books.forEach(function(b){
-      chaptersOf(b.id).forEach(function(c){
-        total+=cn(c.content); chCount++;
-        if(c.status==='done') boxCount++;
-      });
+      if(typeof b.words==='number'){ total+=b.words; }
+      else { chaptersOf(b.id).forEach(function(c){ total+=cn(c.content); }); }
     });
     shelfStat.textContent=statusLine(S.books.length,total);
-    shelfStat.classList.toggle('warn', !!(X.storageError || !S.lastBackup || (Date.now()-S.lastBackup)>7*864e5));
+    shelfStat.classList.toggle('warn', !!(X.readonly || X.storageError || !S.lastBackup || (Date.now()-S.lastBackup)>7*864e5));
     renderWsBar();
     if(!S.books.length){
-      bookListEl.innerHTML='<div class="empty">还没有书。<br>点右上角「+ 新书」开一本，或点右上角「恢复」导入旧备份。</div>';
+      bookListEl.innerHTML=X.readonly
+        ? '<div class="empty">当前处于只读安全模式。<br>'+(X.loadError?esc(X.loadError):('发现 '+X.orphanChapters+' 个章文件，请点击上方红条重建索引。'))+'</div>'
+        : '<div class="empty">还没有书。<br>点右上角「+ 新书」开一本，或点右上角「恢复」导入旧备份。</div>';
       return;
     }
     bookListEl.innerHTML=S.books.map(function(b){
-      const chs=chaptersOf(b.id);
-      const w=chs.reduce(function(m,c){ return m+cn(c.content); },0);
-      const bx=chs.filter(function(c){ return c.status==='done'; }).length;
-      const df=chs.filter(function(c){ return c.status!=='done'; }).length;
+      const hasPre=(typeof b.chaptersCount==='number');
+      const chs=hasPre?null:chaptersOf(b.id);
+      const w=(typeof b.words==='number')?b.words:chs.reduce(function(m,c){ return m+cn(c.content); },0);
+      const bx=(typeof b.boxCount==='number')?b.boxCount:chs.filter(function(c){ return c.status==='done'; }).length;
+      const df=(typeof b.draftCount==='number')?b.draftCount:chs.filter(function(c){ return c.status!=='done'; }).length;
       return '<div class="item" data-id="'+b.id+'">'+
         '<div class="t">'+esc(b.title)+'</div>'+
         '<div class="s">稿箱 '+bx+'/'+boxSize()+(df?' · 草稿 '+df:'')+' · '+w+' 字</div>'+
@@ -640,17 +831,19 @@
 
     const chs=chaptersOf(S.bookId);
     const bx=boxOf(S.bookId), df=draftOf(S.bookId);
+    const bxCount=(typeof book.boxCount==='number')?book.boxCount:bx.length;
+    const dfCount=(typeof book.draftCount==='number')?book.draftCount:df.length;
     const dirNow=displayDirOf(book);
     const wsTag=X.wsConnected?'已连接':'未连接，点这里授权';
-    boxBar.innerHTML='<div>稿箱 <b>'+bx.length+'/'+boxSize()+'</b>'+
-      (bx.length>=boxSize()?'（已满，下一章定稿会顶掉最早的一章）':'')+
-      (df.length?'　·　草稿 <b>'+df.length+'</b>（定稿后才能开新章）':'')+'</div>'+
+    boxBar.innerHTML='<div>稿箱 <b>'+bxCount+'/'+boxSize()+'</b>'+
+      (bxCount>=boxSize()?'（已满，下一章定稿会顶掉最早的一章）':'')+
+      (dfCount?'　·　草稿 <b>'+dfCount+'</b>（定稿后才能开新章）':'')+'</div>'+
       '<div class="dirline" id="dirLink">'+esc(dirNow)+'　（工作区：'+wsTag+'）</div>'+
       '<div class="dirline" id="importLink">导入 txt 文件（从副机带回的草稿）→</div>';
     const dl=boxBar.querySelector('#dirLink');
     if(dl) dl.addEventListener('click',function(){ editDir(book); });
     const il=boxBar.querySelector('#importLink');
-    if(il) il.addEventListener('click',function(){ $('#fileTxt').click(); });
+    if(il) il.addEventListener('click',function(){ if(!guardReadonly()) $('#fileTxt').click(); });
 
     if(!chs.length){
       chListEl.innerHTML='<div class="empty">这还没写东西。<br>点「+ 章」开第一章。</div>';
@@ -658,11 +851,12 @@
     }
     chListEl.innerHTML=chs.map(function(c){
       const done=c.status==='done';
+      const w=(typeof c.content==='string')?cn(c.content):(Number(c.words)||0);
       return '<div class="item" data-id="'+c.id+'">'+
         '<div class="no">'+(c.seq||'')+'</div>'+
         '<div class="t">'+esc(c.title||'未命名')+'</div>'+
         '<span class="badge '+(done?'b-done':'b-draft')+'">'+(done?'定稿':'草稿')+'</span>'+
-        '<div class="s">'+cn(c.content)+'</div>'+
+        '<div class="s">'+w+'</div>'+
         '<button class="more" data-more="ch" data-id="'+c.id+'">⋯</button>'+
       '</div>';
     }).join('');
@@ -747,8 +941,15 @@
     S.bookId=id;
     const book=S.books.filter(function(b){ return b.id===id; })[0];
     if(!book) return;
-    book.updatedAt=Date.now();
-    await sPut('books',book);
+    if(!X.readonly){
+      book.updatedAt=Date.now();
+      await sPut('books',book);
+    }
+    if(Array.isArray(book.shards) && book.shards.length && (!X.bookLoadedShards[id] || !X.bookLoadedShards[id].size)){
+      await ensureBookShard(id, null);
+    }
+    const bm=document.querySelector('#v-book main');
+    if(bm) bm.scrollTop=0;
     renderBook(); show(vBook);
   }
   async function openChapter(id){
@@ -757,14 +958,27 @@
     S.chId=id;
     const c=S.chapters[id];
     if(!c) return;
+    if(!X.loadedBodyIds.has(id) && (typeof c.content!=='string' || hasNativeBridge() || window.__WRITER_BRIDGE__)){
+      try{
+        const lr=await bridgeCall('loadChapter',{ chapterId:id });
+        if(lr && lr.ok && lr.chapter){ Object.assign(c, lr.chapter); X.loadedBodyIds.add(id); }
+        else if(typeof c.content==='string'){ X.loadedBodyIds.add(id); }
+      }catch(e){}
+    } else if(typeof c.content==='string'){
+      X.loadedBodyIds.add(id);
+    }
     let body=c.content||'';
     let indentFixed=false;
-    if(body.trim()===''){
-      if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; indentFixed=true; }
-    } else if(!/^[ \t\u3000]/.test(body)){
-      body='\u3000\u3000'+body; c.content=body; indentFixed=true;
+    if(!X.readonly){
+      if(body.trim()===''){
+        if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; indentFixed=true; }
+      } else if(!/^[ \t\u3000]/.test(body)){
+        body='\u3000\u3000'+body; c.content=body; indentFixed=true;
+      }
     }
     ed.value=body;
+    ed.readOnly=!!X.readonly;
+    $('#chTitle').readOnly=!!X.readonly;
     $('#chTitle').value=c.title||'';
     $('#btnFinal').textContent=c.status==='done'?'已定稿':'定稿';
     $('#btnFinal').classList.toggle('ghost', c.status==='done');
@@ -841,17 +1055,24 @@
 
   // ---------------- 定稿 / 稿箱 ----------------
   async function finalize(){
+    if(guardReadonly()) return;
     if(!S.chId) return;
     const c=S.chapters[S.chId]; if(!c) return;
     if(c.status==='done'){ toast('这章已经定稿了'); return; }
     if(!(ed.value||'').trim()){ toast('空章不能定稿'); return; }
     if(!confirm('给「'+(c.title||'未命名')+'」定稿？\n定稿后它进入稿箱，之后不能再改成草稿（但还能编辑正文）。')) return;
 
+    const bk=S.books.filter(function(x){ return x.id===c.bookId; })[0];
+    if(bk && typeof bk.boxCount==='number' && (bk.boxCount + 1) > boxSize() && hasUnloadedShards(c.bookId)){
+      await ensureAllBookShards(c.bookId);
+    }
+
     c.content=ed.value;
     c.status='done';
     c.finalizedAt=Date.now();
     c.updatedAt=Date.now();
     dirty=false;
+    X.loadedBodyIds.add(c.id);
     const ok=await sPut('chapters',c);
     if(!ok){
       c.status='draft'; c.finalizedAt=null;
@@ -962,6 +1183,7 @@
   }
 
   async function unfinalize(id){
+    if(guardReadonly()) return;
     const c=S.chapters[id]; if(!c||c.status!=='done') return;
     if(!confirm('把「'+(c.title||'未命名')+'」退回草稿？它会离开稿箱，可以重新改。')) return;
     c.status='draft'; c.finalizedAt=null; c.updatedAt=Date.now();
@@ -1121,6 +1343,7 @@
     if(!b) return;
     sheet(b.title,[
       { label:'改名', fn:function(){
+          if(guardReadonly()) return;
           const t=prompt('新的书名',b.title);
           if(t&&t.trim()){ b.title=t.trim(); b.updatedAt=Date.now(); sPut('books',b); renderShelf(); }
       }},
@@ -1133,6 +1356,7 @@
       { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
       { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
       { label:'删除这本书（移入回收站）', danger:true, fn:async function(){
+          if(guardReadonly()) return;
           if(!confirm('删除《'+b.title+'》？将先移入回收站保留，可从回收站恢复。')) return;
           clearTimeout(bookTitleIn._t);
           Object.keys(S.chapters).forEach(function(k){
@@ -1175,6 +1399,7 @@
       await sPut('chapters',next); await sPut('chapters',c); renderBook();
     }});
     acts.push({ label:'删除（移入回收站）', danger:true, fn:async function(){
+      if(guardReadonly()) return;
       if(!confirm('删除「'+(c.title||'未命名')+'」？将先移入回收站保留，不占稿箱名额。')) return;
       delete S.chapters[id]; await sDel('chapters',id,'user');
       renderBook(); toast('已移入回收站');
@@ -1184,6 +1409,7 @@
 
   // ---------------- 新建 ----------------
   async function newBook(){
+    if(guardReadonly()) return;
     const t=prompt('书名','新书');
     if(t===null) return;
     const nt=(t||'').trim()||'未命名';
@@ -1194,8 +1420,12 @@
   }
 
   async function newChapter(){
+    if(guardReadonly()) return;
     const b=S.books.filter(function(x){ return x.id===S.bookId; })[0];
     if(!b) return;
+    if((typeof b.draftCount==='number' && b.draftCount>0) && !draftOf(S.bookId).length){
+      await ensureAllBookShards(S.bookId);
+    }
     const df=draftOf(S.bookId);
     if(df.length){
       toast('「'+(df[0].title||'未命名')+'」还没定稿，先给它定稿才能开新章');
@@ -1206,10 +1436,11 @@
       return;
     }
     const chs=chaptersOf(S.bookId);
-    const maxSeq=chs.reduce(function(m,c){ return Math.max(m,c.seq||0); },0);
+    const maxSeq=Math.max(Number(b.maxSeq)||0, chs.reduce(function(m,c){ return Math.max(m,c.seq||0); },0));
     const c={ id:uid(), bookId:S.bookId, title:'第'+(maxSeq+1)+'章', content:'\u3000\u3000',
       seq:maxSeq+1, status:'draft', updatedAt:Date.now(), finalizedAt:null };
-    S.chapters[c.id]=c; await sPut('chapters',c);
+    S.chapters[c.id]=c; X.loadedBodyIds.add(c.id);
+    await sPut('chapters',c);
     b.updatedAt=Date.now(); await sPut('books',b);
     await openChapter(c.id);
   }
@@ -1341,7 +1572,7 @@
     exportDocx(id);
   }
   async function sendBookToWorkspace(b){
-    const chs=chaptersOf(b.id);
+    const chs=await ensureBookFullChapters(b.id);
     if(!chs.length) return toast('这本还是空的');
     const fname=safeName(b.title)+'_全书.txt';
     const text=chs.map(function(c){
@@ -1553,7 +1784,7 @@
   }
 
   async function exportDocxBook(b){
-    const chs=chaptersOf(b.id);
+    const chs=await ensureBookFullChapters(b.id);
     if(!chs.length) return toast('这本还是空的');
     const text=chs.map(function(c){ return (c.title||'')+'\n'+indentText(c.content||''); }).join('\n\n');
     const name=safeName(b.title);
@@ -1619,8 +1850,10 @@
     return true;
   }
   async function exportBox(b){
+    await ensureAllBookShards(b.id);
     const box=boxOf(b.id);
     if(!box.length) return toast('稿箱是空的');
+    await ensureChaptersBodies(box);
     const text=box.map(function(c){
       return '#'+(c.title||'')+'\n\n'+indentText(c.content||'')+'\n';
     }).join('\n\n');
@@ -1661,7 +1894,7 @@
     try{ await sPut('chapters',c); }catch(e){}
   }
   async function exportBookJSON(b){
-    const chs=chaptersOf(b.id);
+    const chs=await ensureBookFullChapters(b.id);
     if(!chs.length) return toast('这本还是空的');
     const data={
       app:'写作台', schema:1, type:'book', exportedAt:Date.now(),
@@ -1718,34 +1951,46 @@
   // ---------------- 备份 / 自动备份 / 追加合并导入 / 一键恢复 ----------------
   function buildBackupPayload(){
     return {
-      app:'写作台', version:3, schemaVersion:1, at:Date.now(),
+      app:'写作台', version:3, schemaVersion:2, at:Date.now(),
       books:S.books.slice(),
       chapters:Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }),
       cfg:S.cfg
     };
   }
   async function backup(){
-    const data=buildBackupPayload();
+    if(guardReadonly()) return;
     const d=new Date(Date.now()+8*3600000), p=function(x){ return (x<10?'0':'')+x; };
     const name='码字库备份_'+d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'_'+p(d.getUTCHours())+p(d.getUTCMinutes())+'.json';
-    const jsonText=JSON.stringify(data,null,1);
-    const ok = await download(name,jsonText,'application/json',true);
+    let ok = false;
+    if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+      const r = await bridgeCall('backupDownload', { name:name }).catch(function(){ return null; });
+      if(r && !r.notConnected){
+        ok = !!r.ok;
+      } else {
+        const data=buildBackupPayload();
+        ok = await download(name,JSON.stringify(data,null,1),'application/json',true);
+      }
+    } else {
+      const data=buildBackupPayload();
+      ok = await download(name,JSON.stringify(data,null,1),'application/json',true);
+    }
     if(X.wsConnected) maybeAutoBackup(true);
     if(ok!==false){
       S.lastBackup=Date.now();
       try{ await sPut('meta',{k:'lastBackup',v:S.lastBackup}); }catch(e){}
       try{ const b=$('#btnBackup'); const dt=b&&b.querySelector('.dot'); if(dt) dt.remove(); }catch(e){}
       try{ renderShelf(); }catch(e){}
-      toast('已备份到 Download，共 '+data.books.length+' 本'+(X.wsConnected?'（已同步工作区 _备份/）':''));
+      toast('已备份到 Download，共 '+S.books.length+' 本'+(X.wsConnected?'（已同步工作区 _备份/）':''));
     }
   }
   var _autoBakTimer=null;
   function scheduleAutoBackup(){
     clearTimeout(_autoBakTimer);
+    if(X.readonly) return;
     _autoBakTimer=setTimeout(function(){ maybeAutoBackup(false); }, 1500);
   }
   async function maybeAutoBackup(force){
-    if(!X.wsConnected || !S.books.length) return;
+    if(X.readonly || !X.wsConnected || !S.books.length) return;
     if(!hasNativeBridge() && !window.__WRITER_BRIDGE__) return;
     try{
       const ymd=todayYmdUtc8(Date.now());
@@ -1761,26 +2006,80 @@
     }catch(e){}
   }
 
+  function showImportProgressModal(totalN, totalBatches){
+    let mask=document.querySelector('#importProgModal');
+    if(!mask){
+      mask=document.createElement('div'); mask.className='mask'; mask.id='importProgModal';
+      mask.style.alignItems='center'; mask.style.padding='16px';
+      const card=document.createElement('div'); card.className='modal-card';
+      card.innerHTML=
+        '<h3>正在分批导入</h3>'+
+        '<p id="impProgText">准备导入 0 / '+totalN+' 章…</p>'+
+        '<p class="hint" id="impProgSub">每批 500 章，逐批落盘</p>'+
+        '<div class="btns" id="impProgBtns" style="display:none">'+
+          '<button class="pri" id="impResumeBtn">继续导入</button>'+
+          '<button id="impAbortBtn">中止导入</button>'+
+        '</div>';
+      mask.appendChild(card);
+      document.body.appendChild(mask);
+    }
+    return {
+      update:function(done, batchIdx){
+        const pt=$('#impProgText'), ps=$('#impProgSub'), pb=$('#impProgBtns');
+        if(pt) pt.textContent='已导入 '+done+' / '+totalN+' 章（第 '+batchIdx+' / '+totalBatches+' 批）';
+        if(ps) ps.textContent='每批 500 章，逐批写入并校验中，请勿关闭';
+        if(pb) pb.style.display='none';
+      },
+      pauseError:function(done, failedBatch, errMsg){
+        const pt=$('#impProgText'), ps=$('#impProgSub'), pb=$('#impProgBtns');
+        if(pt) pt.textContent='已导入 '+done+' / '+totalN+' 章（第 '+(failedBatch+1)+' 批中断）';
+        if(ps) ps.textContent='失败原因：'+(errMsg||'写入未成功')+'；已完成批号 '+failedBatch+' 已保留，可点击继续。';
+        if(pb) pb.style.display='flex';
+        return new Promise(function(resolve){
+          const rb=$('#impResumeBtn'), ab=$('#impAbortBtn');
+          if(rb) rb.onclick=function(){ resolve(true); };
+          if(ab) ab.onclick=function(){ resolve(false); };
+        });
+      },
+      close:function(){ mask.remove(); }
+    };
+  }
+
   async function importBackupObject(data, opts){
     opts = opts || {};
+    if(guardReadonly()) return;
     if(!data||!Array.isArray(data.books)||!Array.isArray(data.chapters)) return toast('不是有效的备份文件');
+    const curBooksCount = S.books.length;
+    const curChCount = S.books.reduce(function(acc, b){
+      return acc + (typeof b.chaptersCount==='number' ? b.chaptersCount : chaptersOf(b.id).length);
+    }, 0);
     const cur={ at:Date.now(),
       books:S.books.slice(),
-      chapters:Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }) };
+      chapters:curChCount<=2000 ? Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }) : [] };
 
     // 先保存「回滚快照」；存不下就中止导入
     try{
-      const ok=await sPut('meta',{ k:'importRollback', v:cur });
-      if(!ok) throw new Error('snapshot-failed');
+      let rbOk = false;
+      if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+        const rbRes = await bridgeCall('saveImportRollback', {});
+        if(rbRes && !rbRes.notConnected){
+          if(!rbRes.ok) throw new Error('snapshot-failed');
+          rbOk = true;
+        }
+      }
+      if(!rbOk){
+        const ok=await sPut('meta',{ k:'importRollback', v:cur });
+        if(!ok) throw new Error('snapshot-failed');
+      }
     }catch(e){
       return toast('存不下回滚快照，已中止导入（现有内容一个字没动）');
     }
-    S.rollback=cur; S.rollbackCount=cur.books.length;
+    S.rollback=cur; S.rollbackCount=curBooksCount;
 
     const overwriteMode = !!opts.overwrite;
-    if(!opts.skipConfirm && cur.books.length>0){
+    if(!opts.skipConfirm && curBooksCount>0){
       const msg = overwriteMode
-        ? ('覆盖恢复会清空当前书架上的全部内容：\n将被替换：'+cur.books.length+' 本 / '+cur.chapters.length+' 章\n\n已存好「回滚快照」，确定覆盖恢复？')
+        ? ('覆盖恢复会清空当前书架上的全部内容：\n将被替换：'+curBooksCount+' 本 / '+curChCount+' 章\n\n已存好「回滚快照」，确定覆盖恢复？')
         : ('将把备份中的 '+data.books.length+' 本书 / '+data.chapters.length+' 章【追加合并】到当前书架。\n\n原有书库全部保留；同名书将自动加序号（如「书名 (2)」）。确定继续？');
       if(!confirm(msg)){ toast('已取消'); return; }
     }
@@ -1789,19 +2088,18 @@
       if(overwriteMode){
         const r = await bridgeCall('replaceLibrary', { books:data.books, chapters:data.chapters });
         if(!r || r.ok!==true) throw new Error('replace-failed');
-        S.books=data.books.map(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; return nb; });
-        S.chapters={};
-        data.chapters.forEach(function(c){ if(c && !c.deletedAt){ S.chapters[c.id]=c; } });
+        S.books=Array.isArray(r.books) ? r.books : data.books.map(function(b){ const nb=Object.assign({},b); delete nb.deletedAt; delete nb.deleteReason; return nb; });
+        S.chapters={}; X.bookLoadedShards={}; X.loadedBodyIds=new Set();
         S.migrationDone=true; S.migrationSkipped=false;
         await sPut('meta',{k:'migrationDone',v:true});
         await sPut('meta',{k:'migrationSkipped',v:false});
-        if(data.cfg && !cur.books.length){
+        if(data.cfg && !curBooksCount){
           S.cfg=Object.assign({},DEF_CFG,data.cfg);
           applyCfg(); await saveCfg();
         }
         S.bookId=null; S.chId=null;
         renderShelf(); show(vShelf);
-        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+Object.keys(S.chapters).length+' 章。');
+        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+data.chapters.length+' 章。');
         return;
       }
 
@@ -1809,6 +2107,13 @@
       const usedTitles = new Set(S.books.map(function(b){ return String((b&&b.title)||'').trim(); }));
       const existingBookIds = new Set(S.books.map(function(b){ return b.id; }));
       const existingChIds = new Set(Object.keys(S.chapters));
+      try{
+        const idsRes = await bridgeCall('getExistingIds',{});
+        if(idsRes && Array.isArray(idsRes.bookIds)){
+          idsRes.bookIds.forEach(function(id){ existingBookIds.add(id); });
+          (idsRes.chapterIds||[]).forEach(function(id){ existingChIds.add(id); });
+        }
+      }catch(e){}
       try{
         const rec=await bridgeCall('listRecycle',{});
         if(rec){
@@ -1840,10 +2145,12 @@
 
         const nb = Object.assign({}, ib, { id:newBid, title:finalTitle, dir:defDir(finalTitle) });
         delete nb.deletedAt; delete nb.deleteReason;
+        delete nb.shards; delete nb.chaptersCount; delete nb.words; delete nb.boxCount; delete nb.draftCount; delete nb.deletedCount; delete nb.maxSeq;
         addedBooks.push(nb);
       });
 
       const addedChapters = [];
+      const expectedByBook = {};
       data.chapters.forEach(function(ic){
         if(!ic || ic.deletedAt) return;
         const mappedBookId = bookIdMap[ic.bookId];
@@ -1855,39 +2162,116 @@
         const nc = Object.assign({}, ic, { id:newCid, bookId:mappedBookId });
         delete nc.deletedAt; delete nc.deleteReason;
         addedChapters.push(nc);
+        expectedByBook[mappedBookId] = (expectedByBook[mappedBookId]||0) + 1;
       });
 
-      const r = await bridgeCall('appendLibrary', { books:addedBooks, chapters:addedChapters });
-      if(!r || r.ok!==true) throw new Error('append-failed');
+      const totalN = addedChapters.length;
+      const totalS = (typeof opts.rawBytes === 'number')
+        ? opts.rawBytes
+        : addedChapters.reduce(function(acc, c){ return acc + 160 + String(c.content||'').length * 2; }, addedBooks.length * 160);
+      const useBatch = (totalN > 2000 || totalS > 8 * 1024 * 1024);
 
-      addedBooks.forEach(function(b){ S.books.push(b); });
-      addedChapters.forEach(function(c){ S.chapters[c.id]=c; });
+      let lastResp = null;
+      if(!useBatch){
+        const r = await bridgeCall('appendLibrary', { books:addedBooks, chapters:addedChapters });
+        if(!r || r.ok!==true) throw new Error((r&&r.msg)||'append-failed');
+        lastResp = r;
+        if(!Array.isArray(r.books)){
+          addedChapters.forEach(function(c){ S.chapters[c.id]=c; X.loadedBodyIds.add(c.id); });
+        }
+      } else {
+        const BATCH_SIZE = 500;
+        const totalBatches = Math.max(1, Math.ceil(totalN / BATCH_SIZE));
+        const prog = showImportProgressModal(totalN, totalBatches);
+        let doneCount = 0;
+        let bi = 0;
+        try{
+          await sPut('meta', { k:'importProgress', v:{ completedBatch:0, totalBatches:totalBatches, totalN:totalN } });
+        }catch(e){}
+        while(bi < totalBatches){
+          const batchCh = addedChapters.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE);
+          const batchBooks = (bi === 0) ? addedBooks : [];
+          let r = null;
+          let errMsg = '';
+          try{
+            r = await bridgeCall('appendLibrary', { books:batchBooks, chapters:batchCh });
+            if(!r || r.ok!==true) errMsg = (r && r.msg) || 'append-failed';
+          }catch(err){
+            errMsg = (err && err.message) || 'bridge-error';
+          }
+          if(errMsg){
+            const retry = await prog.pauseError(doneCount, bi, errMsg);
+            if(!retry){
+              prog.close();
+              toast('已中止导入（已完成前 '+bi+' 批 / '+doneCount+' 章）');
+              break;
+            }
+            continue;
+          }
+          lastResp = r;
+          doneCount += batchCh.length;
+          bi++;
+          prog.update(doneCount, bi);
+          try{
+            await sPut('meta', { k:'importProgress', v:{ completedBatch:bi, totalBatches:totalBatches, totalN:totalN } });
+          }catch(e){}
+          await new Promise(function(res){ setTimeout(res, 0); });
+        }
+        prog.close();
+        if(bi >= totalBatches){
+          try{ await sDel('meta', 'importProgress'); }catch(e){}
+        }
+      }
+
+      if(lastResp && Array.isArray(lastResp.books)){
+        S.books = lastResp.books;
+        S.chapters = {};
+        X.bookLoadedShards = {};
+        X.loadedBodyIds = new Set();
+      } else {
+        addedBooks.forEach(function(b){ if(!S.books.some(function(x){ return x.id===b.id; })) S.books.push(b); });
+      }
 
       S.migrationDone=true; S.migrationSkipped=false;
       await sPut('meta',{k:'migrationDone',v:true});
       await sPut('meta',{k:'migrationSkipped',v:false});
-      if(data.cfg && !cur.books.length){
+      if(data.cfg && !curBooksCount){
         S.cfg=Object.assign({},DEF_CFG,data.cfg);
         applyCfg(); await saveCfg();
       }
       S.bookId=null; S.chId=null;
       renderShelf(); show(vShelf);
 
-      const summary='已导入 '+addedBooks.length+' 本书 / '+addedChapters.length+' 章'+(renamedCount?'\n（其中 '+renamedCount+' 本同名书已自动加序号，原有书籍全部保留）':'');
-      showAlertDialog('导入完成', summary);
+      // 导入完成后校验：books[].chaptersCount 与实际磁盘章文件数一致
+      let ver = null;
+      try{
+        const expArr = addedBooks.map(function(b){ return { bookId:b.id, expectedCount:expectedByBook[b.id]||0 }; });
+        ver = await bridgeCall('verifyLibrary', { expectations:expArr });
+      }catch(e){}
+      if(ver && ver.ok && ver.allMatch===false){
+        const diffMsg = (ver.diffs||[]).map(function(d){
+          return '《'+(d.title||d.bookId)+'》：索引 '+d.indexCount+' 章，实存 '+d.diskCount+' 章，应有 '+d.expectedCount+' 章（缺失 '+d.missing+' 章）';
+        }).join('\n');
+        showAlertDialog('导入完成但有 '+(ver.totalMissing||0)+' 章缺失', diffMsg || '部分章节未能落盘');
+      } else {
+        const summary='已导入 '+addedBooks.length+' 本书 / '+addedChapters.length+' 章'+(renamedCount?'\n（其中 '+renamedCount+' 本同名书已自动加序号，原有书籍全部保留）':'');
+        showAlertDialog('导入完成', summary);
+      }
     }catch(e){
       toast('导入出错了 —— 现有数据如有异常可去「备份」→「回滚到导入前」');
     }
   }
 
   async function importBackup(file){
+    if(guardReadonly()) return;
     let data;
     try{ data=JSON.parse((await file.text()).replace(/^\ufeff/,'')); }
     catch(e){ return toast('这个文件读不出来'); }
-    return importBackupObject(data, { skipConfirm: S.books.length === 0, overwrite: false });
+    return importBackupObject(data, { skipConfirm: S.books.length === 0, overwrite: false, rawBytes: file && typeof file.size==='number' ? file.size : undefined });
   }
 
   async function openAutoBackupRestore(){
+    if(guardReadonly()) return;
     if(!X.wsConnected){
       sheet('工作区未连接', [
         { label:'先授权工作区目录（查看 _备份/）', fn:function(){ pickWorkspaceDir(); } },
@@ -1908,8 +2292,8 @@
           try{ parsed=JSON.parse(String(rd.text).replace(/^\ufeff/,'')); }
           catch(e){ return toast('备份文件损坏，无法解析'); }
           sheet('选择恢复方式：'+f.name,[
-            { label:'追加合并到当前书架（保留现有书，同名加序号）', fn:function(){ importBackupObject(parsed,{ overwrite:false }); }},
-            { label:'覆盖恢复到此备份（先存回滚快照）', danger:true, fn:function(){ importBackupObject(parsed,{ overwrite:true }); }}
+            { label:'追加合并到当前书架（保留现有书，同名加序号）', fn:function(){ importBackupObject(parsed,{ overwrite:false, rawBytes:String(rd.text).length }); }},
+            { label:'覆盖恢复到此备份（先存回滚快照）', danger:true, fn:function(){ importBackupObject(parsed,{ overwrite:true, rawBytes:String(rd.text).length }); }}
           ]);
         }};
       });
@@ -1920,14 +2304,24 @@
   }
 
   async function rollbackImport(){
+    if(guardReadonly()) return;
     const snap=S.rollback;
     if(!snap||!Array.isArray(snap.books)) return toast('没有可用的回滚快照');
     if(!confirm('回滚到「导入前」的状态？当前书架内容会被替换掉。')) return;
     try{
-      const r=await bridgeCall('replaceLibrary',{ books:snap.books, chapters:snap.chapters||[] });
-      if(!r || r.ok!==true) throw new Error('rollback-failed');
-      S.books=snap.books.slice(); S.chapters={};
-      (snap.chapters||[]).forEach(function(c){ S.chapters[c.id]=c; });
+      let done = false;
+      if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+        const rr = await bridgeCall('restoreImportRollback',{});
+        if(rr && !rr.notConnected){
+          if(!rr.ok) throw new Error('rollback-failed');
+          done = true;
+        }
+      }
+      if(!done){
+        const r=await bridgeCall('replaceLibrary',{ books:snap.books, chapters:snap.chapters||[] });
+        if(!r || r.ok!==true) throw new Error('rollback-failed');
+      }
+      await reloadLibraryFromStore();
       try{ await sDel('meta','importRollback'); }catch(e){}
       S.rollback=null; S.rollbackCount=0;
       S.bookId=null; S.chId=null;
@@ -1941,14 +2335,21 @@
     if(snap){
       S.books=Array.isArray(snap.books)?snap.books:[];
       S.chapters={};
-      (snap.chapters||[]).forEach(function(c){ if(c && !c.deletedAt) S.chapters[c.id]=c; });
+      X.bookLoadedShards={};
+      X.loadedBodyIds=new Set();
+      (snap.chapters||[]).forEach(function(c){ if(c && !c.deletedAt){ S.chapters[c.id]=c; if(typeof c.content==='string') X.loadedBodyIds.add(c.id); } });
       S.recycleCount=Number(snap.recycleCount)||0;
     }
-    if(currentView()==='book' && S.bookId) renderBook();
-    else renderShelf();
+    if(currentView()==='book' && S.bookId){
+      await ensureBookShard(S.bookId, null);
+      renderBook();
+    } else {
+      renderShelf();
+    }
   }
 
   function openMigrationGuide(){
+    if(guardReadonly()) return;
     if(document.querySelector('#migModal')) return;
     const mask=document.createElement('div'); mask.className='mask'; mask.id='migModal';
     mask.style.alignItems='center'; mask.style.padding='16px';
@@ -2078,7 +2479,19 @@
   if(recBtn) recBtn.addEventListener('click',openRecycleBin);
   const migWarnEl=$('#migWarn');
   if(migWarnEl) migWarnEl.addEventListener('click',openMigrationGuide);
-  $('#btnRestore').addEventListener('click',function(){ $('#fileImport').click(); });
+  const roBanEl=$('#roBanner');
+  if(roBanEl) roBanEl.addEventListener('click',function(){
+    if(X.readonly && !X.loadError && X.orphanChapters>0) promptOrphanRepair(X.orphanChapters);
+  });
+  const bookMainEl=document.querySelector('#v-book main');
+  if(bookMainEl) bookMainEl.addEventListener('scroll', async function(){
+    if(!S.bookId || !hasUnloadedShards(S.bookId) || X.loadingShard[S.bookId]) return;
+    if(bookMainEl.scrollTop + bookMainEl.clientHeight >= bookMainEl.scrollHeight - 160){
+      const r=await ensureBookShard(S.bookId, null);
+      if(r && r.ok && S.bookId) renderBook();
+    }
+  });
+  $('#btnRestore').addEventListener('click',function(){ if(!guardReadonly()) $('#fileImport').click(); });
   $('#fileImport').addEventListener('change',function(){
     if(this.files&&this.files[0]) importBackup(this.files[0]);
     this.value='';
@@ -2093,6 +2506,7 @@
   $('#fileTxt').addEventListener('change', async function(){
     const files=this.files;
     this.value='';
+    if(guardReadonly()) return;
     if(!S.bookId) return toast('先进一本书');
     if(!files||!files.length) return;
     const chsNow=chaptersOf(S.bookId);
@@ -2133,6 +2547,7 @@
   });
 
   bookTitleIn.addEventListener('input',function(){
+    if(guardReadonly()) return;
     const b=S.books.filter(function(x){ return x.id===S.bookId; })[0];
     if(!b) return;
     b.title=this.value; b.updatedAt=Date.now();
@@ -2145,6 +2560,7 @@
   });
 
   $('#chTitle').addEventListener('input',function(){
+    if(guardReadonly()) return;
     const c=S.chapters[S.chId]; if(!c) return;
     c.title=this.value;
     clearTimeout(this._t);
@@ -2209,21 +2625,14 @@
     }
     X.ready=true;
     if(snap){
+      X.readonly=!!snap.readonly;
+      X.loadError=snap.loadError||null;
+      X.orphanChapters=Number(snap.orphanChapters)||0;
       if(snap.cfg){ S.cfg=Object.assign({},DEF_CFG,snap.cfg); applyCfg(); }
       S.books=Array.isArray(snap.books)?snap.books:[];
-      S.chapters={};
-      (snap.chapters||[]).forEach(function(c){ if(c && !c.deletedAt) S.chapters[c.id]=c; });
-      const byBook={};
-      Object.keys(S.chapters).forEach(function(k){
-        const c=S.chapters[k];
-        (byBook[c.bookId]=byBook[c.bookId]||[]).push(c);
-      });
-      Object.keys(byBook).forEach(function(bid){
-        byBook[bid].sort(function(a,b){ return (a.order||a.seq||0)-(b.order||b.seq||0); })
-          .forEach(function(c,i){
-            if(!c.seq) c.seq=i+1;
-            if(!c.status) c.status='draft';
-          });
+      S.chapters={}; X.bookLoadedShards={}; X.loadedBodyIds=new Set();
+      (snap.chapters||[]).forEach(function(c){
+        if(c && !c.deletedAt){ S.chapters[c.id]=c; if(typeof c.content==='string') X.loadedBodyIds.add(c.id); }
       });
       S.lastBackup=snap.lastBackup||null;
       if(snap.importRollback && Array.isArray(snap.importRollback.books)){
@@ -2235,10 +2644,20 @@
       S.migrationSkipped=!!snap.migrationSkipped;
       X.wsConnected=!!snap.wsConnected;
       X.wsLabel=snap.wsLabel||'';
-      if(snap.recoveredFromBak) toast('检测到上次保存异常，已自动回退到上一正常版本');
+      if(snap.recoveredFromSafe) toast('主索引与备份受损，已从安全副本恢复');
+      else if(snap.recoveredFromBak) toast('检测到上次保存异常，已自动回退到上一正常版本');
       if(snap.lastCrash){
         setTimeout(function(){ toast('上次发生异常退出：'+String(snap.lastCrash).slice(0,80)); }, 1200);
       }
+    }
+    if(X.readonly){
+      renderShelf();
+      if(!X.loadError && X.orphanChapters>0){
+        promptOrphanRepair(X.orphanChapters);
+      } else if(X.loadError){
+        toast('只读安全模式：'+X.loadError);
+      }
+      return;
     }
     for(const b of S.books){
       if(b.dir && b.dir.indexOf('《《')>=0){
@@ -2253,12 +2672,18 @@
     renderShelf();
     maybeAutoBackup(false);
 
-    // 检查未写完草稿恢复
+    // 检查未写完草稿恢复（懒加载：仅加载 pending.id 那一章）
     let pend=null;
     try{
       const p=snap&&snap.pending;
-      if(p){
-        const c=S.chapters[p.id];
+      if(p && p.id){
+        let c=S.chapters[p.id];
+        if(!c || typeof c.content!=='string'){
+          try{
+            const lr=await bridgeCall('loadChapter',{ chapterId:p.id });
+            if(lr && lr.ok && lr.chapter){ c=lr.chapter; S.chapters[c.id]=c; X.loadedBodyIds.add(c.id); }
+          }catch(e){}
+        }
         if(c && !c.deletedAt && typeof p.content==='string' && p.content.trim() && p.content!==(c.content||'')){
           pend={ id:p.id, content:p.content, at:p.at };
         }
@@ -2269,9 +2694,15 @@
       const pid=pend.id, ptext=pend.content, pat=pend.at;
       sheet('发现没保存完的内容',[
         { label:'恢复它（'+fmtTime(pat||Date.now())+'）', fn:async function(){
-            const c=S.chapters[pid];
+            let c=S.chapters[pid];
+            if(!c){
+              try{
+                const lr=await bridgeCall('loadChapter',{ chapterId:pid });
+                if(lr && lr.ok && lr.chapter){ c=lr.chapter; S.chapters[c.id]=c; X.loadedBodyIds.add(c.id); }
+              }catch(e){}
+            }
             if(!c) return toast('那一章已经不在了');
-            c.content=ptext; c.updatedAt=Date.now();
+            c.content=ptext; c.updatedAt=Date.now(); X.loadedBodyIds.add(c.id);
             await sPut('chapters',c);
             S.bookId=c.bookId; renderBook();
             await openChapter(pid);

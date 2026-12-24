@@ -478,10 +478,79 @@ public final class MainActivity extends Activity {
                         }
                         case "sAll": {
                             String st = p.optString("store");
-                            JSONArray arr = "books".equals(st)
-                                    ? store.getActiveBooks()
-                                    : ("chapters".equals(st) ? store.getActiveChapters() : new JSONArray());
-                            sendJsResult(reqId, true, arr);
+                            if ("books".equals(st)) {
+                                sendJsResult(reqId, true, store.getActiveBooks());
+                            } else if ("chapters".equals(st)) {
+                                AtomicFileOps.writeWarnLog(
+                                        new File(getFilesDir(), "writer_data"),
+                                        "DEPRECATED_SALL",
+                                        "前端调用了已废弃的 sAll('chapters')，已返回空数组，请改用 listChapters/loadChapter"
+                                );
+                                sendJsResult(reqId, true, new JSONArray());
+                            } else {
+                                sendJsResult(reqId, true, new JSONArray());
+                            }
+                            break;
+                        }
+                        case "listChapters": {
+                            sendJsResult(reqId, true, store.listChapters(
+                                    p.optString("bookId", ""),
+                                    p.optString("shardId", "")
+                            ));
+                            break;
+                        }
+                        case "loadChapter": {
+                            sendJsResult(reqId, true, store.loadChapter(p.optString("chapterId", "")));
+                            break;
+                        }
+                        case "repairIndex": {
+                            sendJsResult(reqId, true, store.repairIndexFromChapterFiles());
+                            break;
+                        }
+                        case "getExistingIds": {
+                            sendJsResult(reqId, true, store.getExistingIds());
+                            break;
+                        }
+                        case "verifyLibrary": {
+                            sendJsResult(reqId, true, store.verifyBooksChapters(p.optJSONArray("expectations")));
+                            break;
+                        }
+                        case "saveImportRollback": {
+                            sendJsResult(reqId, true, store.saveImportRollback());
+                            break;
+                        }
+                        case "restoreImportRollback": {
+                            sendJsResult(reqId, true, store.restoreImportRollback());
+                            break;
+                        }
+                        case "backupDownload": {
+                            String name = p.optString("name", "码字库备份.json");
+                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
+                            byte[] bytes = jsonText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                                    && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                    != PackageManager.PERMISSION_GRANTED) {
+                                JSONObject dlPayload = new JSONObject();
+                                dlPayload.put("name", name);
+                                dlPayload.put("mime", "application/json");
+                                dlPayload.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                                runOnUiThread(() -> {
+                                    pendingDownloadReqId = reqId;
+                                    pendingDownloadPayload = dlPayload;
+                                    requestPermissions(
+                                            new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                                            REQ_LEGACY_WRITE_PERM
+                                    );
+                                });
+                                break;
+                            }
+                            JSONObject res = SafWorkspaceHelper.exportToDownloads(
+                                    MainActivity.this,
+                                    name,
+                                    "application/json",
+                                    bytes
+                            );
+                            sendJsResult(reqId, true, res);
                             break;
                         }
                         case "sGet": {

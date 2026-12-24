@@ -6,34 +6,59 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * 进程内分文件存储引擎：
- * - index.json：schemaVersion + 书目索引 + 章元数据 + 设置/状态 + 软删除标记
- * - chapters/<id>.json：单章正文独立文件，避免 450ms 自动保存重写整库
- * - pending.json：防抖后的未落盘崩溃草稿
+ * 进程内分片分文件存储引擎（v1.2.6 / schemaVersion = 2）：
+ * - index.json：schemaVersion=2 + books 摘要（chaptersCount/words/boxCount/draftCount/shards）+ meta
+ * - meta/<bookId>/<shardId>.json：单书章元数据分片（每片 1000 章）
+ * - chapters/<id>.json：单章完整正文与属性独立文件
+ * - index.json.bak：原子写轮换备份；index.json.safe：结构变更/启动成功后刷新的安全副本
+ * - 三重保护：读失败进只读安全模式绝不写回；索引空但 chapters/ 非空触发孤儿章重建；写索引前维护 .safe
  */
 public final class WriterFileStore {
 
-    public static final int CURRENT_SCHEMA_VERSION = 1;
+    public static final int CURRENT_SCHEMA_VERSION = 2;
+    public static final int SHARD_SIZE = 1000;
     public static final long RECYCLE_TTL_MS = 30L * 24L * 3600L * 1000L;
 
     private final File rootDir;
     private final File indexFile;
+    private final File indexBakFile;
+    private final File indexSafeFile;
     private final File chaptersDir;
+    private final File metaDir;
     private final File pendingFile;
+    private final File rollbackFile;
 
     private JSONObject indexState;
+    private boolean readonly = false;
+    private String loadError = null;
+    private int orphanChapters = 0;
     private boolean lastLoadRecoveredFromBak = false;
+    private boolean lastLoadRecoveredFromSafe = false;
+    private final Map<String, String> chapterShardCache = new HashMap<>();
 
     public WriterFileStore(File dataRootDir) {
         this.rootDir = dataRootDir;
         this.indexFile = new File(dataRootDir, "index.json");
+        this.indexBakFile = new File(dataRootDir, "index.json.bak");
+        this.indexSafeFile = new File(dataRootDir, "index.json.safe");
         this.chaptersDir = new File(dataRootDir, "chapters");
+        this.metaDir = new File(dataRootDir, "meta");
         this.pendingFile = new File(dataRootDir, "pending.json");
+        this.rollbackFile = new File(dataRootDir, "rollback.json");
         ensureLoaded();
     }
 
@@ -46,32 +71,211 @@ public final class WriterFileStore {
         }
     };
 
+    public synchronized boolean isReadonly() {
+        return readonly;
+    }
+
+    public synchronized String getLoadError() {
+        return loadError;
+    }
+
+    public synchronized int getOrphanChapters() {
+        return orphanChapters;
+    }
+
+    /** 与前端 cn(t) 一致：剔除全部空白字符（含中文全角空格 \u3000）后的 UTF-16 长度。 */
+    public static int countWords(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int n = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c) && c != '\u00A0' && c != '\uFEFF' && c != '\u3000') {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static String formatShardId(int oneBased) {
+        return String.format(Locale.US, "%04d", Math.max(1, oneBased));
+    }
+
+    private static int parseShardNum(String shardId) {
+        if (shardId == null || shardId.isEmpty()) return 0;
+        try {
+            return Integer.parseInt(shardId);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private File bookMetaDir(String bookId) {
+        return new File(metaDir, AtomicFileOps.safeFileSegment(bookId, "unknown"));
+    }
+
+    private File shardFile(String bookId, String shardId) {
+        String safeShard = AtomicFileOps.safeFileSegment(shardId, "0001");
+        return new File(bookMetaDir(bookId), safeShard + ".json");
+    }
+
+    private File chapterFile(String id) {
+        String safe = AtomicFileOps.safeFileSegment(id, "unknown");
+        return new File(chaptersDir, safe + ".json");
+    }
+
+    private int countChapterJsonFiles() {
+        if (!chaptersDir.exists() || !chaptersDir.isDirectory()) return 0;
+        String[] names = chaptersDir.list();
+        if (names == null) return 0;
+        int cnt = 0;
+        for (String name : names) {
+            if (name != null && name.endsWith(".json")) {
+                cnt++;
+            }
+        }
+        return cnt;
+    }
+
+    private boolean isIndexJsonValidFile(File f) {
+        if (f == null || !f.exists() || !f.isFile() || f.length() == 0) return false;
+        try {
+            String raw = AtomicFileOps.stripUtf8Bom(new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8));
+            if (!JSON_OBJECT_VALIDATOR.isValid(raw)) return false;
+            JSONObject obj = new JSONObject(raw);
+            return obj.optInt("schemaVersion", 1) <= CURRENT_SCHEMA_VERSION;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void refreshSafeCopyFromDisk() {
+        if (readonly) return;
+        try {
+            if (isIndexJsonValidFile(indexFile)) {
+                AtomicFileOps.atomicCopyFile(indexFile, indexSafeFile);
+            }
+        } catch (Exception e) {
+            AtomicFileOps.writeWarnLog(rootDir, "SAFE_COPY", "刷新 index.json.safe 失败: " + e.getMessage());
+        }
+    }
+
     private synchronized void ensureLoaded() {
         try {
             AtomicFileOps.ensureDir(rootDir);
             AtomicFileOps.ensureDir(chaptersDir);
+            AtomicFileOps.ensureDir(metaDir);
         } catch (IOException ignored) {
         }
 
         if (indexState != null) return;
 
+        boolean indexArtifactPresent = indexFile.exists() || indexBakFile.exists() || indexSafeFile.exists();
         AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(indexFile, JSON_OBJECT_VALIDATOR);
         if (rr.recoveredFromBak) {
             lastLoadRecoveredFromBak = true;
+            AtomicFileOps.writeWarnLog(rootDir, "RECOVER_BAK", "从 index.json.bak 自动恢复主索引");
         }
-        if (rr.text != null) {
+
+        String resolvedText = rr.text;
+        if (resolvedText == null && indexSafeFile.exists() && indexSafeFile.isFile()) {
             try {
-                JSONObject obj = new JSONObject(rr.text);
-                int ver = obj.optInt("schemaVersion", 1);
-                if (ver <= CURRENT_SCHEMA_VERSION) {
-                    indexState = normalizeIndex(obj);
-                    purgeExpiredSoftDeletes(System.currentTimeMillis());
-                    return;
+                String safeRaw = AtomicFileOps.stripUtf8Bom(
+                        new String(AtomicFileOps.readAllBytes(indexSafeFile), StandardCharsets.UTF_8));
+                if (JSON_OBJECT_VALIDATOR.isValid(safeRaw)) {
+                    resolvedText = safeRaw;
+                    lastLoadRecoveredFromSafe = true;
+                    lastLoadRecoveredFromBak = true;
+                    try {
+                        AtomicFileOps.atomicWriteUtf8(indexFile, safeRaw);
+                    } catch (IOException ignored) {
+                    }
+                    AtomicFileOps.writeWarnLog(rootDir, "PROTECT3_SAFE", "主文件与 .bak 均失效，从 index.json.safe 恢复");
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                AtomicFileOps.writeCrashLog(rootDir, e);
             }
         }
-        indexState = newEmptyIndex();
+
+        int diskChapterCount = countChapterJsonFiles();
+
+        if (resolvedText == null) {
+            if (!indexArtifactPresent && diskChapterCount == 0) {
+                // 全新空库
+                indexState = newEmptyIndex();
+                readonly = false;
+                loadError = null;
+                orphanChapters = 0;
+                return;
+            }
+            if (indexArtifactPresent) {
+                // 保护 1：存在索引痕迹但主文件、.bak、.safe 全部读/校验失败 -> 只读安全模式，绝不写回
+                enterReadonlyCorrupt("书库索引读取失败", diskChapterCount,
+                        new IOException("index.json / .bak / .safe 均读取或校验失败"));
+                return;
+            }
+            // 保护 2：索引缺失但 chapters/ 目录存在章节文件 -> 进只读模式等待用户触发重建
+            readonly = true;
+            loadError = null;
+            orphanChapters = diskChapterCount;
+            indexState = newEmptyIndex();
+            AtomicFileOps.writeWarnLog(rootDir, "PROTECT2", "index.json 缺失但 chapters/ 存在 " + diskChapterCount + " 个章文件");
+            return;
+        }
+
+        try {
+            JSONObject obj = new JSONObject(resolvedText);
+            int ver = obj.optInt("schemaVersion", 1);
+            if (ver > CURRENT_SCHEMA_VERSION) {
+                enterReadonlyCorrupt("书库索引版本过高（" + ver + "），请升级应用", diskChapterCount,
+                        new IOException("Unsupported schemaVersion=" + ver));
+                return;
+            }
+            if (!(obj.opt("books") instanceof JSONArray)) {
+                enterReadonlyCorrupt("书库索引读取失败", diskChapterCount,
+                        new IOException("index.json missing valid books array"));
+                return;
+            }
+
+            if (ver < CURRENT_SCHEMA_VERSION) {
+                // 迁移老结构前，先保留一份老有效 index.json 到 .safe
+                refreshSafeCopyFromDisk();
+                indexState = migrateV1ToV2(obj);
+                saveIndex(true);
+            } else {
+                indexState = normalizeIndexV2(obj);
+            }
+
+            // 保护 2：索引声明空（books 为空或所有书均无章索引），但磁盘上 chapters/ 至少有 1 个 .json 文件
+            int totalIndexed = countTotalIndexedChaptersAcrossBooks();
+            JSONArray books = indexState.optJSONArray("books");
+            if ((books == null || books.length() == 0 || totalIndexed == 0) && diskChapterCount >= 1) {
+                readonly = true;
+                loadError = null;
+                orphanChapters = diskChapterCount;
+                AtomicFileOps.writeWarnLog(rootDir, "PROTECT2",
+                        "索引为空(books=" + (books == null ? 0 : books.length()) + ", indexed=" + totalIndexed + ")，但检测到 " + diskChapterCount + " 个章文件");
+                return;
+            }
+
+            readonly = false;
+            loadError = null;
+            orphanChapters = 0;
+            purgeExpiredSoftDeletes(System.currentTimeMillis());
+            refreshSafeCopyFromDisk();
+        } catch (Exception e) {
+            enterReadonlyCorrupt("书库索引读取失败", diskChapterCount, e);
+        }
+    }
+
+    private void enterReadonlyCorrupt(String message, int diskChapters, Throwable cause) {
+        this.readonly = true;
+        this.loadError = message;
+        this.orphanChapters = diskChapters;
+        this.indexState = newEmptyIndex();
+        if (cause != null) {
+            AtomicFileOps.writeCrashLog(rootDir, cause);
+        }
+        AtomicFileOps.writeWarnLog(rootDir, "PROTECT1_READONLY", message + " (chaptersFiles=" + diskChapters + ")");
     }
 
     private JSONObject newEmptyIndex() {
@@ -79,31 +283,253 @@ public final class WriterFileStore {
         try {
             obj.put("schemaVersion", CURRENT_SCHEMA_VERSION);
             obj.put("books", new JSONArray());
-            obj.put("chaptersMeta", new JSONObject());
             obj.put("meta", new JSONObject());
         } catch (JSONException ignored) {
         }
         return obj;
     }
 
-    private JSONObject normalizeIndex(JSONObject obj) {
+    private JSONObject normalizeIndexV2(JSONObject obj) {
         try {
-            if (!obj.has("schemaVersion")) obj.put("schemaVersion", CURRENT_SCHEMA_VERSION);
+            obj.put("schemaVersion", CURRENT_SCHEMA_VERSION);
             if (!(obj.opt("books") instanceof JSONArray)) obj.put("books", new JSONArray());
-            if (!(obj.opt("chaptersMeta") instanceof JSONObject)) obj.put("chaptersMeta", new JSONObject());
             if (!(obj.opt("meta") instanceof JSONObject)) obj.put("meta", new JSONObject());
+            obj.remove("chaptersMeta");
+            JSONArray books = obj.optJSONArray("books");
+            if (books != null) {
+                for (int i = 0; i < books.length(); i++) {
+                    JSONObject b = books.optJSONObject(i);
+                    if (b != null) ensureBookSummaryFields(b);
+                }
+            }
         } catch (JSONException ignored) {
         }
         return obj;
     }
 
-    private void saveIndex() throws IOException {
-        AtomicFileOps.atomicWriteUtf8(indexFile, indexState.toString());
+    private static void ensureBookSummaryFields(JSONObject b) {
+        try {
+            if (!b.has("chaptersCount")) b.put("chaptersCount", 0);
+            if (!b.has("words")) b.put("words", 0L);
+            if (!b.has("boxCount")) b.put("boxCount", 0);
+            if (!b.has("draftCount")) b.put("draftCount", 0);
+            if (!b.has("deletedCount")) b.put("deletedCount", 0);
+            if (!b.has("maxSeq")) b.put("maxSeq", 0);
+            if (!(b.opt("shards") instanceof JSONArray)) b.put("shards", new JSONArray());
+        } catch (JSONException ignored) {
+        }
     }
 
-    private File chapterFile(String id) {
-        String safe = AtomicFileOps.safeFileSegment(id, "unknown");
-        return new File(chaptersDir, safe + ".json");
+    private int countTotalIndexedChaptersAcrossBooks() {
+        int total = 0;
+        JSONArray books = indexState.optJSONArray("books");
+        if (books == null) return 0;
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b == null) continue;
+            total += Math.max(0, b.optInt("chaptersCount", 0)) + Math.max(0, b.optInt("deletedCount", 0));
+        }
+        return total;
+    }
+
+    /** 将 v1.2.5 (schemaVersion=1, 含 chaptersMeta) 自动迁移为分片结构 schemaVersion=2，零丢章。 */
+    private JSONObject migrateV1ToV2(JSONObject v1) throws Exception {
+        JSONArray books = v1.optJSONArray("books");
+        if (books == null) books = new JSONArray();
+        JSONObject chMeta = v1.optJSONObject("chaptersMeta");
+        JSONObject meta = v1.optJSONObject("meta");
+        if (meta == null) meta = new JSONObject();
+
+        Map<String, List<JSONObject>> byBook = new LinkedHashMap<>();
+        if (chMeta != null) {
+            Iterator<String> it = chMeta.keys();
+            while (it.hasNext()) {
+                String cid = it.next();
+                JSONObject cm = chMeta.optJSONObject(cid);
+                if (cm == null) continue;
+                JSONObject copy = new JSONObject(cm.toString());
+                if (copy.optString("id", "").isEmpty()) copy.put("id", cid);
+                if (!copy.has("words")) {
+                    JSONObject full = readChapterFile(cid);
+                    copy.put("words", full != null ? countWords(full.optString("content", "")) : 0);
+                }
+                String bid = copy.optString("bookId", "");
+                List<JSONObject> list = byBook.get(bid);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    byBook.put(bid, list);
+                }
+                list.add(copy);
+            }
+        }
+
+        // 若旧 meta 里带了庞大 importRollback，单独挪到 rollback.json 避免继续撑大 index.json
+        if (meta.has("importRollback")) {
+            Object rb = meta.remove("importRollback");
+            if (rb instanceof JSONObject) {
+                try {
+                    AtomicFileOps.atomicWriteUtf8(rollbackFile, rb.toString());
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        JSONArray nextBooks = new JSONArray();
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b == null) continue;
+            JSONObject nb = new JSONObject(b.toString());
+            String bid = nb.optString("id", "");
+            List<JSONObject> chs = byBook.remove(bid);
+            if (chs == null) chs = new ArrayList<>();
+            writeAllShardsAndSummarizeBook(nb, chs);
+            nextBooks.put(nb);
+        }
+
+        // 若存在孤立 bookId 的 chaptersMeta 也为其建兜底书条目，不丢任何一章
+        for (Map.Entry<String, List<JSONObject>> e : byBook.entrySet()) {
+            String bid = e.getKey();
+            if (bid == null || bid.isEmpty()) continue;
+            JSONObject fallbackBook = new JSONObject();
+            fallbackBook.put("id", bid);
+            fallbackBook.put("title", bid);
+            fallbackBook.put("createdAt", System.currentTimeMillis());
+            fallbackBook.put("updatedAt", System.currentTimeMillis());
+            fallbackBook.put("dir", "/sdcard/" + AtomicFileOps.safeFileSegment("《" + bid + "》", "《未命名》") + "/");
+            writeAllShardsAndSummarizeBook(fallbackBook, e.getValue());
+            nextBooks.put(fallbackBook);
+        }
+
+        JSONObject v2 = new JSONObject();
+        v2.put("schemaVersion", CURRENT_SCHEMA_VERSION);
+        v2.put("books", nextBooks);
+        v2.put("meta", meta);
+        AtomicFileOps.writeWarnLog(rootDir, "MIGRATE_V2", "完成 v1 -> v2 分片迁移：books=" + nextBooks.length());
+        return v2;
+    }
+
+    private void sortChapterMetaList(List<JSONObject> list) {
+        Collections.sort(list, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                int s = Integer.compare(a.optInt("seq", 0), b.optInt("seq", 0));
+                if (s != 0) return s;
+                long u = Long.compare(a.optLong("updatedAt", 0), b.optLong("updatedAt", 0));
+                if (u != 0) return (int) u;
+                return a.optString("id", "").compareTo(b.optString("id", ""));
+            }
+        });
+    }
+
+    /** 清理某本书旧分片，按 seq 排序切成每片 1000 章写入 meta/<bookId>/<shardId>.json，并计算书摘要。 */
+    private void writeAllShardsAndSummarizeBook(JSONObject book, List<JSONObject> chapters) throws IOException, JSONException {
+        String bookId = book.optString("id", "");
+        deleteBookMetaDir(bookId);
+        sortChapterMetaList(chapters);
+
+        JSONArray shardsArr = new JSONArray();
+        int activeCount = 0;
+        long totalWords = 0;
+        int boxCount = 0;
+        int draftCount = 0;
+        int deletedCount = 0;
+        int maxSeq = 0;
+
+        int n = chapters.size();
+        for (int start = 0, shardIdx = 1; start < n; start += SHARD_SIZE, shardIdx++) {
+            int end = Math.min(n, start + SHARD_SIZE);
+            String shardId = formatShardId(shardIdx);
+            JSONArray chunk = new JSONArray();
+            for (int j = start; j < end; j++) {
+                JSONObject cm = chapters.get(j);
+                chunk.put(cm);
+                String cid = cm.optString("id", "");
+                if (!cid.isEmpty()) chapterShardCache.put(cid, shardId);
+
+                if (cm.optLong("deletedAt", 0) > 0) {
+                    deletedCount++;
+                } else {
+                    activeCount++;
+                    totalWords += Math.max(0, cm.optInt("words", 0));
+                    if ("done".equals(cm.optString("status", "draft"))) {
+                        boxCount++;
+                    } else {
+                        draftCount++;
+                    }
+                    int seq = cm.optInt("seq", 0);
+                    if (seq > maxSeq) maxSeq = seq;
+                }
+            }
+            writeShardFile(bookId, shardId, chunk);
+            shardsArr.put(shardId);
+        }
+
+        book.put("chaptersCount", activeCount);
+        book.put("words", totalWords);
+        book.put("boxCount", boxCount);
+        book.put("draftCount", draftCount);
+        book.put("deletedCount", deletedCount);
+        book.put("maxSeq", maxSeq);
+        book.put("shards", shardsArr);
+    }
+
+    private void deleteBookMetaDir(String bookId) {
+        File dir = bookMetaDir(bookId);
+        if (!dir.exists() || !dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                f.delete();
+            }
+        }
+        dir.delete();
+    }
+
+    private void writeShardFile(String bookId, String shardId, JSONArray chapters) throws IOException {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("bookId", bookId);
+            obj.put("shardId", shardId);
+            obj.put("chapters", chapters);
+        } catch (JSONException ignored) {
+        }
+        AtomicFileOps.atomicWriteUtf8(shardFile(bookId, shardId), obj.toString());
+    }
+
+    private JSONObject readShardObj(String bookId, String shardId) {
+        File f = shardFile(bookId, shardId);
+        AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(f, JSON_OBJECT_VALIDATOR);
+        if (rr.recoveredFromBak) lastLoadRecoveredFromBak = true;
+        if (rr.text == null) return null;
+        try {
+            JSONObject obj = new JSONObject(rr.text);
+            JSONArray arr = obj.optJSONArray("chapters");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject cm = arr.optJSONObject(i);
+                    if (cm != null) {
+                        String cid = cm.optString("id", "");
+                        if (!cid.isEmpty()) chapterShardCache.put(cid, shardId);
+                    }
+                }
+            }
+            return obj;
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private void saveIndex(boolean refreshSafe) throws IOException {
+        if (readonly) {
+            throw new IOException(loadError != null ? loadError : "只读安全模式：禁止写入索引");
+        }
+        if (refreshSafe) {
+            refreshSafeCopyFromDisk();
+        }
+        AtomicFileOps.atomicWriteUtf8(indexFile, indexState.toString());
+        if (refreshSafe) {
+            refreshSafeCopyFromDisk();
+        }
     }
 
     private JSONObject readChapterFile(String id) {
@@ -121,12 +547,24 @@ public final class WriterFileStore {
     }
 
     private void writeChapterFile(JSONObject chapter) throws IOException {
-        String id = chapter.optString("id", "");
-        if (id.isEmpty()) throw new IOException("Chapter id is empty");
-        AtomicFileOps.atomicWriteUtf8(chapterFile(id), chapter.toString());
+        writeChapterFile(chapter, false);
     }
 
-    private static JSONObject extractChapterMeta(JSONObject ch) {
+    private void writeChapterFile(JSONObject chapter, boolean batchMode) throws IOException {
+        if (readonly) {
+            throw new IOException(loadError != null ? loadError : "只读安全模式：禁止写入章节");
+        }
+        String id = chapter.optString("id", "");
+        if (id.isEmpty()) throw new IOException("Chapter id is empty");
+        File f = chapterFile(id);
+        if (batchMode && !f.exists()) {
+            AtomicFileOps.atomicWriteUtf8Batch(f, chapter.toString());
+        } else {
+            AtomicFileOps.atomicWriteUtf8(f, chapter.toString());
+        }
+    }
+
+    private static JSONObject extractChapterMeta(JSONObject ch, int words) {
         JSONObject m = new JSONObject();
         try {
             m.put("id", ch.optString("id", ""));
@@ -135,6 +573,7 @@ public final class WriterFileStore {
             m.put("seq", ch.optInt("seq", 0));
             m.put("status", ch.optString("status", "draft"));
             m.put("updatedAt", ch.optLong("updatedAt", 0));
+            m.put("words", Math.max(0, words));
             if (ch.has("finalizedAt") && !ch.isNull("finalizedAt")) m.put("finalizedAt", ch.opt("finalizedAt"));
             if (ch.has("exportedAt") && !ch.isNull("exportedAt")) m.put("exportedAt", ch.opt("exportedAt"));
             if (ch.has("sentAt") && !ch.isNull("sentAt")) m.put("sentAt", ch.opt("sentAt"));
@@ -145,6 +584,19 @@ public final class WriterFileStore {
         } catch (JSONException ignored) {
         }
         return m;
+    }
+
+    private JSONObject findBookById(String bookId) {
+        if (bookId == null || bookId.isEmpty()) return null;
+        JSONArray books = indexState.optJSONArray("books");
+        if (books == null) return null;
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b != null && bookId.equals(b.optString("id", ""))) {
+                return b;
+            }
+        }
+        return null;
     }
 
     private Set<String> deletedBookIds() {
@@ -160,51 +612,177 @@ public final class WriterFileStore {
         return set;
     }
 
+    /** 基于某本书全部分片重算单书预存摘要（小成本保障绝不漂移）。 */
+    private void recomputeBookSummaryFromShards(JSONObject book) throws JSONException {
+        String bookId = book.optString("id", "");
+        JSONArray shards = book.optJSONArray("shards");
+        int activeCount = 0;
+        long totalWords = 0;
+        int boxCount = 0;
+        int draftCount = 0;
+        int deletedCount = 0;
+        int maxSeq = 0;
+
+        if (shards != null) {
+            for (int si = 0; si < shards.length(); si++) {
+                String sid = shards.optString(si, "");
+                JSONObject sObj = readShardObj(bookId, sid);
+                if (sObj == null) continue;
+                JSONArray chs = sObj.optJSONArray("chapters");
+                if (chs == null) continue;
+                for (int j = 0; j < chs.length(); j++) {
+                    JSONObject cm = chs.optJSONObject(j);
+                    if (cm == null) continue;
+                    if (cm.optLong("deletedAt", 0) > 0) {
+                        deletedCount++;
+                    } else {
+                        activeCount++;
+                        totalWords += Math.max(0, cm.optInt("words", 0));
+                        if ("done".equals(cm.optString("status", "draft"))) boxCount++;
+                        else draftCount++;
+                        int seq = cm.optInt("seq", 0);
+                        if (seq > maxSeq) maxSeq = seq;
+                    }
+                }
+            }
+        }
+        book.put("chaptersCount", activeCount);
+        book.put("words", totalWords);
+        book.put("boxCount", boxCount);
+        book.put("draftCount", draftCount);
+        book.put("deletedCount", deletedCount);
+        book.put("maxSeq", maxSeq);
+    }
+
+    private void applyBookSummaryDelta(JSONObject book, JSONObject prevMeta, JSONObject nextMeta) throws JSONException {
+        ensureBookSummaryFields(book);
+        int activeDelta = 0;
+        long wordsDelta = 0;
+        int boxDelta = 0;
+        int draftDelta = 0;
+        int deletedDelta = 0;
+
+        if (prevMeta != null) {
+            if (prevMeta.optLong("deletedAt", 0) > 0) {
+                deletedDelta--;
+            } else {
+                activeDelta--;
+                wordsDelta -= Math.max(0, prevMeta.optInt("words", 0));
+                if ("done".equals(prevMeta.optString("status", "draft"))) boxDelta--;
+                else draftDelta--;
+            }
+        }
+        if (nextMeta != null) {
+            if (nextMeta.optLong("deletedAt", 0) > 0) {
+                deletedDelta++;
+            } else {
+                activeDelta++;
+                wordsDelta += Math.max(0, nextMeta.optInt("words", 0));
+                if ("done".equals(nextMeta.optString("status", "draft"))) boxDelta++;
+                else draftDelta++;
+                int seq = nextMeta.optInt("seq", 0);
+                if (seq > book.optInt("maxSeq", 0)) book.put("maxSeq", seq);
+            }
+        }
+
+        book.put("chaptersCount", Math.max(0, book.optInt("chaptersCount", 0) + activeDelta));
+        book.put("words", Math.max(0L, book.optLong("words", 0L) + wordsDelta));
+        book.put("boxCount", Math.max(0, book.optInt("boxCount", 0) + boxDelta));
+        book.put("draftCount", Math.max(0, book.optInt("draftCount", 0) + draftDelta));
+        book.put("deletedCount", Math.max(0, book.optInt("deletedCount", 0) + deletedDelta));
+    }
+
     private void purgeExpiredSoftDeletes(long nowMs) {
+        if (readonly) return;
         boolean changed = false;
-        Set<String> purgedBooks = new HashSet<>();
         JSONArray books = indexState.optJSONArray("books");
         JSONArray nextBooks = new JSONArray();
         if (books != null) {
             for (int i = 0; i < books.length(); i++) {
                 JSONObject b = books.optJSONObject(i);
                 if (b == null) continue;
+                String bid = b.optString("id", "");
                 long del = b.optLong("deletedAt", 0);
                 if (del > 0 && (nowMs - del) > RECYCLE_TTL_MS) {
-                    purgedBooks.add(b.optString("id", ""));
+                    // 整本过期清理
+                    JSONArray shards = b.optJSONArray("shards");
+                    if (shards != null) {
+                        for (int si = 0; si < shards.length(); si++) {
+                            JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                            if (arr != null) {
+                                for (int j = 0; j < arr.length(); j++) {
+                                    JSONObject cm = arr.optJSONObject(j);
+                                    if (cm != null) {
+                                        String cid = cm.optString("id", "");
+                                        chapterShardCache.remove(cid);
+                                        AtomicFileOps.deleteWithBak(chapterFile(cid));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    deleteBookMetaDir(bid);
                     changed = true;
                 } else {
+                    if (b.optInt("deletedCount", 0) > 0) {
+                        if (purgeExpiredBookChapters(b, nowMs)) {
+                            changed = true;
+                        }
+                    }
                     nextBooks.put(b);
                 }
-            }
-        }
-        JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-        if (chMeta != null) {
-            Iterator<String> it = chMeta.keys();
-            Set<String> dropIds = new HashSet<>();
-            while (it.hasNext()) {
-                String cid = it.next();
-                JSONObject cm = chMeta.optJSONObject(cid);
-                if (cm == null) continue;
-                long del = cm.optLong("deletedAt", 0);
-                String bid = cm.optString("bookId", "");
-                if (purgedBooks.contains(bid) || (del > 0 && (nowMs - del) > RECYCLE_TTL_MS)) {
-                    dropIds.add(cid);
-                }
-            }
-            for (String cid : dropIds) {
-                chMeta.remove(cid);
-                AtomicFileOps.deleteWithBak(chapterFile(cid));
-                changed = true;
             }
         }
         if (changed) {
             try {
                 indexState.put("books", nextBooks);
-                saveIndex();
+                saveIndex(true);
             } catch (Exception ignored) {
             }
         }
+    }
+
+    private boolean purgeExpiredBookChapters(JSONObject book, long nowMs) {
+        String bid = book.optString("id", "");
+        JSONArray shards = book.optJSONArray("shards");
+        if (shards == null) return false;
+        boolean bookChanged = false;
+        for (int si = 0; si < shards.length(); si++) {
+            String sid = shards.optString(si, "");
+            JSONObject sObj = readShardObj(bid, sid);
+            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+            if (arr == null) continue;
+            JSONArray kept = new JSONArray();
+            boolean shardChanged = false;
+            for (int j = 0; j < arr.length(); j++) {
+                JSONObject cm = arr.optJSONObject(j);
+                if (cm == null) continue;
+                long del = cm.optLong("deletedAt", 0);
+                if (del > 0 && (nowMs - del) > RECYCLE_TTL_MS) {
+                    String cid = cm.optString("id", "");
+                    chapterShardCache.remove(cid);
+                    AtomicFileOps.deleteWithBak(chapterFile(cid));
+                    shardChanged = true;
+                    bookChanged = true;
+                } else {
+                    kept.put(cm);
+                }
+            }
+            if (shardChanged) {
+                try {
+                    writeShardFile(bid, sid, kept);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        if (bookChanged) {
+            try {
+                recomputeBookSummaryFromShards(book);
+            } catch (JSONException ignored) {
+            }
+        }
+        return bookChanged;
     }
 
     public synchronized JSONArray getActiveBooks() {
@@ -220,26 +798,32 @@ public final class WriterFileStore {
         return out;
     }
 
+    /** 仅供 Java 测试与全库备份内部调用；前端严禁在启动时调用，改走 listChapters/loadChapter。 */
     public synchronized JSONArray getActiveChapters() {
         JSONArray out = new JSONArray();
-        Set<String> delBooks = deletedBookIds();
-        JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-        if (chMeta == null) return out;
-        Iterator<String> it = chMeta.keys();
-        while (it.hasNext()) {
-            String cid = it.next();
-            JSONObject cm = chMeta.optJSONObject(cid);
-            if (cm == null) continue;
-            if (cm.optLong("deletedAt", 0) > 0 || delBooks.contains(cm.optString("bookId", ""))) {
-                continue;
-            }
-            JSONObject full = readChapterFile(cid);
-            if (full != null) {
-                if (full.optLong("deletedAt", 0) <= 0) {
-                    out.put(full);
+        JSONArray books = indexState.optJSONArray("books");
+        if (books == null) return out;
+        for (int i = 0; i < books.length(); i++) {
+            JSONObject b = books.optJSONObject(i);
+            if (b == null || b.optLong("deletedAt", 0) > 0) continue;
+            String bid = b.optString("id", "");
+            JSONArray shards = b.optJSONArray("shards");
+            if (shards == null) continue;
+            for (int si = 0; si < shards.length(); si++) {
+                JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                JSONArray chs = sObj == null ? null : sObj.optJSONArray("chapters");
+                if (chs == null) continue;
+                for (int j = 0; j < chs.length(); j++) {
+                    JSONObject cm = chs.optJSONObject(j);
+                    if (cm == null || cm.optLong("deletedAt", 0) > 0) continue;
+                    String cid = cm.optString("id", "");
+                    JSONObject full = readChapterFile(cid);
+                    if (full != null) {
+                        if (full.optLong("deletedAt", 0) <= 0) out.put(full);
+                    } else {
+                        out.put(cm);
+                    }
                 }
-            } else {
-                out.put(cm);
             }
         }
         return out;
@@ -247,50 +831,74 @@ public final class WriterFileStore {
 
     public synchronized int countRecycleItems() {
         int count = 0;
-        Set<String> delBooks = deletedBookIds();
         JSONArray books = indexState.optJSONArray("books");
         if (books != null) {
             for (int i = 0; i < books.length(); i++) {
                 JSONObject b = books.optJSONObject(i);
-                if (b != null && b.optLong("deletedAt", 0) > 0) count++;
-            }
-        }
-        JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-        if (chMeta != null) {
-            Iterator<String> it = chMeta.keys();
-            while (it.hasNext()) {
-                JSONObject cm = chMeta.optJSONObject(it.next());
-                if (cm == null) continue;
-                if (cm.optLong("deletedAt", 0) > 0 && !delBooks.contains(cm.optString("bookId", ""))) {
+                if (b == null) continue;
+                if (b.optLong("deletedAt", 0) > 0) {
                     count++;
+                } else {
+                    count += Math.max(0, b.optInt("deletedCount", 0));
                 }
             }
         }
         return count;
     }
 
+    /** 启动快照：仅返回 books 摘要（含预存 chaptersCount/words/boxCount/draftCount/shards）+ meta，绝不加载章节明细。 */
     public synchronized JSONObject initSnapshot(boolean wsConnected, String wsLabel, String crashSummary) throws JSONException {
-        purgeExpiredSoftDeletes(System.currentTimeMillis());
+        if (!readonly) {
+            purgeExpiredSoftDeletes(System.currentTimeMillis());
+        }
         JSONObject meta = indexState.optJSONObject("meta");
         if (meta == null) meta = new JSONObject();
 
         JSONObject snap = new JSONObject();
         snap.put("schemaVersion", CURRENT_SCHEMA_VERSION);
-        snap.put("books", getActiveBooks());
-        snap.put("chapters", getActiveChapters());
+        snap.put("readonly", readonly);
+        snap.put("loadError", loadError == null ? JSONObject.NULL : loadError);
+        snap.put("orphanChapters", orphanChapters);
+
+        if (readonly) {
+            snap.put("books", new JSONArray());
+            snap.put("recycleCount", 0);
+        } else {
+            snap.put("books", getActiveBooks());
+            snap.put("recycleCount", countRecycleItems());
+        }
+
         snap.put("cfg", meta.opt("cfg"));
         snap.put("lastBackup", meta.opt("lastBackup"));
-        snap.put("importRollback", meta.opt("importRollback"));
+        if (rollbackFile.exists() && rollbackFile.isFile()) {
+            try {
+                String rbRaw = AtomicFileOps.stripUtf8Bom(
+                        new String(AtomicFileOps.readAllBytes(rollbackFile), StandardCharsets.UTF_8));
+                JSONObject rbObj = new JSONObject(rbRaw);
+                JSONObject rbSummary = new JSONObject();
+                rbSummary.put("at", rbObj.optLong("at", 0));
+                JSONArray rBooks = rbObj.optJSONArray("books");
+                rbSummary.put("booksCount", rBooks == null ? 0 : rBooks.length());
+                rbSummary.put("books", rBooks == null ? new JSONArray() : rBooks);
+                snap.put("importRollback", rbSummary);
+            } catch (Exception e) {
+                snap.put("importRollback", JSONObject.NULL);
+            }
+        } else {
+            snap.put("importRollback", meta.opt("importRollback"));
+        }
+
         snap.put("evicted", meta.opt("evicted"));
         snap.put("migrationDone", meta.optBoolean("migrationDone", false));
         snap.put("migrationSkipped", meta.optBoolean("migrationSkipped", false));
-        snap.put("recycleCount", countRecycleItems());
         snap.put("wsConnected", wsConnected);
         snap.put("wsLabel", wsLabel == null ? "" : wsLabel);
         snap.put("recoveredFromBak", lastLoadRecoveredFromBak);
+        snap.put("recoveredFromSafe", lastLoadRecoveredFromSafe);
         snap.put("lastCrash", crashSummary == null ? JSONObject.NULL : crashSummary);
 
         lastLoadRecoveredFromBak = false;
+        lastLoadRecoveredFromSafe = false;
 
         AtomicFileOps.ReadResult pendRr = AtomicFileOps.atomicReadWithFallback(pendingFile, JSON_OBJECT_VALIDATOR);
         if (pendRr.text != null) {
@@ -305,6 +913,359 @@ public final class WriterFileStore {
         return snap;
     }
 
+    /** 按需加载单本书某个分片的章元数据（默认首片，前端滚动到底再传下一个 shardId）。 */
+    public synchronized JSONObject listChapters(String bookId, String requestedShardId) throws JSONException {
+        JSONObject out = new JSONObject();
+        JSONObject book = findBookById(bookId);
+        if (book == null || book.optLong("deletedAt", 0) > 0) {
+            out.put("ok", false);
+            out.put("msg", "book-not-found");
+            out.put("chapters", new JSONArray());
+            out.put("shards", new JSONArray());
+            out.put("hasMore", false);
+            return out;
+        }
+        JSONArray shards = book.optJSONArray("shards");
+        if (shards == null || shards.length() == 0) {
+            out.put("ok", true);
+            out.put("bookId", bookId);
+            out.put("shardId", JSONObject.NULL);
+            out.put("nextShardId", JSONObject.NULL);
+            out.put("shards", new JSONArray());
+            out.put("chapters", new JSONArray());
+            out.put("hasMore", false);
+            out.put("bookSummary", book);
+            return out;
+        }
+
+        int idx = -1;
+        String targetShard = (requestedShardId == null || requestedShardId.isEmpty())
+                ? shards.optString(0, "0001")
+                : requestedShardId;
+        for (int i = 0; i < shards.length(); i++) {
+            if (targetShard.equals(shards.optString(i, ""))) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            out.put("ok", true);
+            out.put("bookId", bookId);
+            out.put("shardId", targetShard);
+            out.put("nextShardId", JSONObject.NULL);
+            out.put("shards", shards);
+            out.put("chapters", new JSONArray());
+            out.put("hasMore", false);
+            out.put("bookSummary", book);
+            return out;
+        }
+
+        JSONObject sObj = readShardObj(bookId, targetShard);
+        JSONArray rawChs = sObj == null ? null : sObj.optJSONArray("chapters");
+        JSONArray activeChs = new JSONArray();
+        if (rawChs != null) {
+            for (int i = 0; i < rawChs.length(); i++) {
+                JSONObject cm = rawChs.optJSONObject(i);
+                if (cm != null && cm.optLong("deletedAt", 0) <= 0) {
+                    activeChs.put(cm);
+                }
+            }
+        }
+        boolean hasMore = (idx + 1) < shards.length();
+        String nextShardId = hasMore ? shards.optString(idx + 1, "") : null;
+
+        out.put("ok", true);
+        out.put("bookId", bookId);
+        out.put("shardId", targetShard);
+        out.put("nextShardId", nextShardId == null ? JSONObject.NULL : nextShardId);
+        out.put("shards", shards);
+        out.put("chapters", activeChs);
+        out.put("hasMore", hasMore);
+        out.put("bookSummary", book);
+        return out;
+    }
+
+    /** 按需加载单章完整内容（含正文）。 */
+    public synchronized JSONObject loadChapter(String chapterId) throws JSONException {
+        JSONObject out = new JSONObject();
+        if (chapterId == null || chapterId.isEmpty()) {
+            out.put("ok", false);
+            out.put("msg", "empty-chapter-id");
+            return out;
+        }
+        JSONObject full = readChapterFile(chapterId);
+        if (full == null || full.optLong("deletedAt", 0) > 0) {
+            out.put("ok", false);
+            out.put("msg", "chapter-not-found");
+            return out;
+        }
+        JSONObject parentBook = findBookById(full.optString("bookId", ""));
+        if (parentBook != null && parentBook.optLong("deletedAt", 0) > 0) {
+            out.put("ok", false);
+            out.put("msg", "book-deleted");
+            return out;
+        }
+        out.put("ok", true);
+        out.put("chapter", full);
+        return out;
+    }
+
+    /**
+     * 保护 2：扫描 files/chapters/*.json 从章文件重建索引、分片与书本摘要。
+     */
+    public synchronized JSONObject repairIndexFromChapterFiles() {
+        JSONObject res = new JSONObject();
+        try {
+            File[] files = chaptersDir.listFiles();
+            Map<String, List<JSONObject>> grouped = new LinkedHashMap<>();
+            Map<String, JSONObject> existingBookInfo = new HashMap<>();
+
+            // 先尝试从当前/bak/safe 读取尚存的书名、目录等元数据作补充
+            collectBookHintsFromFile(indexFile, existingBookInfo);
+            collectBookHintsFromFile(indexBakFile, existingBookInfo);
+            collectBookHintsFromFile(indexSafeFile, existingBookInfo);
+            JSONArray curBooks = indexState == null ? null : indexState.optJSONArray("books");
+            if (curBooks != null) {
+                for (int i = 0; i < curBooks.length(); i++) {
+                    JSONObject b = curBooks.optJSONObject(i);
+                    if (b != null) {
+                        String bid = b.optString("id", "");
+                        if (!bid.isEmpty() && !existingBookInfo.containsKey(bid)) {
+                            existingBookInfo.put(bid, b);
+                        }
+                    }
+                }
+            }
+
+            int totalChapters = 0;
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile() || !f.getName().endsWith(".json")) continue;
+                    String cidFallback = f.getName().substring(0, f.getName().length() - 5);
+                    AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(f, JSON_OBJECT_VALIDATOR);
+                    if (rr.text == null) continue;
+                    try {
+                        JSONObject full = new JSONObject(rr.text);
+                        String cid = full.optString("id", "");
+                        if (cid.isEmpty()) {
+                            cid = cidFallback;
+                            full.put("id", cid);
+                        }
+                        String bid = full.optString("bookId", "");
+                        if (bid.isEmpty()) {
+                            bid = "recovered-default";
+                            full.put("bookId", bid);
+                        }
+                        int w = countWords(full.optString("content", ""));
+                        JSONObject cm = extractChapterMeta(full, w);
+                        List<JSONObject> list = grouped.get(bid);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            grouped.put(bid, list);
+                        }
+                        list.add(cm);
+                        if (cm.optLong("deletedAt", 0) <= 0) {
+                            totalChapters++;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            // 清空现有 meta/ 后按 bookId 重建分片与 books 数组
+            chapterShardCache.clear();
+            JSONArray rebuiltBooks = new JSONArray();
+            long now = System.currentTimeMillis();
+            int activeBookCount = 0;
+            for (Map.Entry<String, List<JSONObject>> entry : grouped.entrySet()) {
+                String bid = entry.getKey();
+                List<JSONObject> chs = entry.getValue();
+                JSONObject hint = existingBookInfo.get(bid);
+                JSONObject book = hint != null ? new JSONObject(hint.toString()) : new JSONObject();
+                book.put("id", bid);
+                if (book.optString("title", "").isEmpty()) {
+                    book.put("title", bid);
+                }
+                if (book.optLong("createdAt", 0) <= 0) book.put("createdAt", now);
+                long maxUpd = book.optLong("updatedAt", 0);
+                for (JSONObject cm : chs) {
+                    long u = cm.optLong("updatedAt", 0);
+                    if (u > maxUpd) maxUpd = u;
+                }
+                book.put("updatedAt", maxUpd > 0 ? maxUpd : now);
+                if (book.optString("dir", "").isEmpty()) {
+                    String safeT = AtomicFileOps.safeFileSegment("《" + book.optString("title", bid) + "》", "《未命名》");
+                    book.put("dir", "/sdcard/" + safeT + "/");
+                }
+                writeAllShardsAndSummarizeBook(book, chs);
+                rebuiltBooks.put(book);
+                if (book.optLong("deletedAt", 0) <= 0) activeBookCount++;
+            }
+
+            if (indexState == null) indexState = newEmptyIndex();
+            JSONObject meta = indexState.optJSONObject("meta");
+            if (meta == null) meta = new JSONObject();
+            indexState = new JSONObject();
+            indexState.put("schemaVersion", CURRENT_SCHEMA_VERSION);
+            indexState.put("books", rebuiltBooks);
+            indexState.put("meta", meta);
+
+            // 解除只读并原子写入新 index.json（保留原 index.json 到 .bak，并刷新 .safe）
+            readonly = false;
+            loadError = null;
+            orphanChapters = 0;
+            AtomicFileOps.atomicWriteUtf8(indexFile, indexState.toString());
+            refreshSafeCopyFromDisk();
+            AtomicFileOps.writeWarnLog(rootDir, "PROTECT2_REBUILD",
+                    "重建索引完成：books=" + activeBookCount + ", chapters=" + totalChapters);
+
+            res.put("ok", true);
+            res.put("bookCount", activeBookCount);
+            res.put("chapterCount", totalChapters);
+            res.put("books", getActiveBooks());
+            res.put("recycleCount", countRecycleItems());
+        } catch (Exception e) {
+            AtomicFileOps.writeCrashLog(rootDir, e);
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage());
+            } catch (JSONException ignored) {
+            }
+        }
+        return res;
+    }
+
+    private void collectBookHintsFromFile(File f, Map<String, JSONObject> out) {
+        if (f == null || !f.exists() || !f.isFile()) return;
+        try {
+            String raw = AtomicFileOps.stripUtf8Bom(new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8));
+            JSONObject obj = new JSONObject(raw);
+            JSONArray books = obj.optJSONArray("books");
+            if (books == null) return;
+            for (int i = 0; i < books.length(); i++) {
+                JSONObject b = books.optJSONObject(i);
+                if (b != null) {
+                    String bid = b.optString("id", "");
+                    if (!bid.isEmpty() && !out.containsKey(bid)) {
+                        out.put(bid, b);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public synchronized JSONObject getExistingIds() throws JSONException {
+        JSONArray bIds = new JSONArray();
+        JSONArray cIds = new JSONArray();
+        JSONArray books = indexState.optJSONArray("books");
+        if (books != null) {
+            for (int i = 0; i < books.length(); i++) {
+                JSONObject b = books.optJSONObject(i);
+                if (b == null) continue;
+                String bid = b.optString("id", "");
+                if (!bid.isEmpty()) bIds.put(bid);
+                JSONArray shards = b.optJSONArray("shards");
+                if (shards != null) {
+                    for (int si = 0; si < shards.length(); si++) {
+                        JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                        JSONArray chs = sObj == null ? null : sObj.optJSONArray("chapters");
+                        if (chs != null) {
+                            for (int j = 0; j < chs.length(); j++) {
+                                JSONObject cm = chs.optJSONObject(j);
+                                if (cm != null && !cm.optString("id", "").isEmpty()) {
+                                    cIds.put(cm.optString("id", ""));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("bookIds", bIds);
+        out.put("chapterIds", cIds);
+        return out;
+    }
+
+    /**
+     * 校验 index 摘要中的 chaptersCount 与实际磁盘 chapters/*.json 文件数一致（支持传入预期导入数校验）。
+     */
+    public synchronized JSONObject verifyBooksChapters(JSONArray expectations) throws JSONException {
+        Set<String> existingChapterFiles = new HashSet<>();
+        File[] files = chaptersDir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.getName().endsWith(".json") && f.length() > 2) {
+                    existingChapterFiles.add(f.getName());
+                }
+            }
+        }
+
+        Map<String, Integer> expectedMap = new HashMap<>();
+        if (expectations != null) {
+            for (int i = 0; i < expectations.length(); i++) {
+                JSONObject e = expectations.optJSONObject(i);
+                if (e != null && !e.optString("bookId", "").isEmpty()) {
+                    expectedMap.put(e.optString("bookId", ""), e.optInt("expectedCount", -1));
+                }
+            }
+        }
+
+        JSONArray diffs = new JSONArray();
+        boolean allMatch = true;
+        int totalMissing = 0;
+        JSONArray books = indexState.optJSONArray("books");
+        if (books != null) {
+            for (int i = 0; i < books.length(); i++) {
+                JSONObject b = books.optJSONObject(i);
+                if (b == null || b.optLong("deletedAt", 0) > 0) continue;
+                String bid = b.optString("id", "");
+                int indexCount = b.optInt("chaptersCount", 0);
+                int diskCount = 0;
+                JSONArray shards = b.optJSONArray("shards");
+                if (shards != null) {
+                    for (int si = 0; si < shards.length(); si++) {
+                        JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                        JSONArray chs = sObj == null ? null : sObj.optJSONArray("chapters");
+                        if (chs == null) continue;
+                        for (int j = 0; j < chs.length(); j++) {
+                            JSONObject cm = chs.optJSONObject(j);
+                            if (cm == null || cm.optLong("deletedAt", 0) > 0) continue;
+                            String cid = cm.optString("id", "");
+                            String fn = AtomicFileOps.safeFileSegment(cid, "unknown") + ".json";
+                            if (existingChapterFiles.contains(fn)) {
+                                diskCount++;
+                            }
+                        }
+                    }
+                }
+                int expectedCount = expectedMap.containsKey(bid) ? expectedMap.get(bid) : indexCount;
+                int target = Math.max(indexCount, expectedCount);
+                if (indexCount != diskCount || diskCount != target) {
+                    allMatch = false;
+                    int missing = Math.max(0, target - diskCount);
+                    totalMissing += missing;
+                    JSONObject d = new JSONObject();
+                    d.put("bookId", bid);
+                    d.put("title", b.optString("title", bid));
+                    d.put("indexCount", indexCount);
+                    d.put("diskCount", diskCount);
+                    d.put("expectedCount", expectedCount);
+                    d.put("missing", missing);
+                    diffs.put(d);
+                }
+            }
+        }
+
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("allMatch", allMatch);
+        out.put("totalMissing", totalMissing);
+        out.put("diffs", diffs);
+        return out;
+    }
+
     public synchronized JSONObject sGet(String store, String key) throws JSONException {
         if ("meta".equals(store)) {
             JSONObject meta = indexState.optJSONObject("meta");
@@ -315,29 +1276,69 @@ public final class WriterFileStore {
             return wrapper;
         }
         if ("books".equals(store)) {
-            JSONArray books = indexState.optJSONArray("books");
-            if (books == null) return null;
-            for (int i = 0; i < books.length(); i++) {
-                JSONObject b = books.optJSONObject(i);
-                if (b != null && key.equals(b.optString("id", "")) && b.optLong("deletedAt", 0) <= 0) {
-                    return b;
-                }
-            }
+            JSONObject b = findBookById(key);
+            if (b != null && b.optLong("deletedAt", 0) <= 0) return b;
             return null;
         }
         if ("chapters".equals(store)) {
-            JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-            JSONObject cm = chMeta == null ? null : chMeta.optJSONObject(key);
-            if (cm != null && cm.optLong("deletedAt", 0) > 0) return null;
             JSONObject full = readChapterFile(key);
-            if (full != null && full.optLong("deletedAt", 0) <= 0) return full;
+            if (full != null && full.optLong("deletedAt", 0) <= 0) {
+                JSONObject b = findBookById(full.optString("bookId", ""));
+                if (b == null || b.optLong("deletedAt", 0) <= 0) return full;
+            }
             return null;
+        }
+        return null;
+    }
+
+    /** 查找章节当前所在分片及下标，返回值：[shardId, indexInShard]，未找到返回 null。 */
+    private Object[] locateChapterInShards(JSONObject book, String chapterId) {
+        if (book == null || chapterId == null || chapterId.isEmpty()) return null;
+        String bookId = book.optString("id", "");
+        String cachedShard = chapterShardCache.get(chapterId);
+        if (cachedShard != null) {
+            JSONObject sObj = readShardObj(bookId, cachedShard);
+            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject cm = arr.optJSONObject(i);
+                    if (cm != null && chapterId.equals(cm.optString("id", ""))) {
+                        return new Object[]{cachedShard, i, sObj};
+                    }
+                }
+            }
+        }
+        JSONArray shards = book.optJSONArray("shards");
+        if (shards == null) return null;
+        for (int si = 0; si < shards.length(); si++) {
+            String sid = shards.optString(si, "");
+            if (sid.equals(cachedShard)) continue;
+            JSONObject sObj = readShardObj(bookId, sid);
+            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject cm = arr.optJSONObject(i);
+                    if (cm != null && chapterId.equals(cm.optString("id", ""))) {
+                        chapterShardCache.put(chapterId, sid);
+                        return new Object[]{sid, i, sObj};
+                    }
+                }
+            }
         }
         return null;
     }
 
     public synchronized JSONObject sPut(String store, JSONObject value) {
         JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止写入");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
         try {
             if ("books".equals(store)) {
                 String id = value.optString("id", "");
@@ -345,10 +1346,19 @@ public final class WriterFileStore {
                 JSONArray books = indexState.optJSONArray("books");
                 if (books == null) books = new JSONArray();
                 boolean replaced = false;
+                boolean structural = false;
                 for (int i = 0; i < books.length(); i++) {
                     JSONObject b = books.optJSONObject(i);
                     if (b != null && id.equals(b.optString("id", ""))) {
-                        // 防止异步防抖写入的旧内存副本把已软删标记抹掉
+                        // 保留磁盘端维护的分片列表与摘要字段（防止前端旧内存副本覆盖分片汇总）
+                        if (!value.has("shards") && b.has("shards")) value.put("shards", b.get("shards"));
+                        if (!value.has("chaptersCount") && b.has("chaptersCount")) value.put("chaptersCount", b.getInt("chaptersCount"));
+                        if (!value.has("words") && b.has("words")) value.put("words", b.getLong("words"));
+                        if (!value.has("boxCount") && b.has("boxCount")) value.put("boxCount", b.getInt("boxCount"));
+                        if (!value.has("draftCount") && b.has("draftCount")) value.put("draftCount", b.getInt("draftCount"));
+                        if (!value.has("deletedCount") && b.has("deletedCount")) value.put("deletedCount", b.getInt("deletedCount"));
+                        if (!value.has("maxSeq") && b.has("maxSeq")) value.put("maxSeq", b.getInt("maxSeq"));
+
                         long existingDel = b.optLong("deletedAt", 0);
                         if (existingDel > 0 && value.optLong("deletedAt", 0) <= 0) {
                             value.put("deletedAt", existingDel);
@@ -361,23 +1371,97 @@ public final class WriterFileStore {
                         break;
                     }
                 }
-                if (!replaced) books.put(value);
+                if (!replaced) {
+                    ensureBookSummaryFields(value);
+                    books.put(value);
+                    structural = true;
+                }
                 indexState.put("books", books);
-                saveIndex();
+                saveIndex(structural);
+                res.put("bookSummary", value);
             } else if ("chapters".equals(store)) {
                 String id = value.optString("id", "");
                 if (id.isEmpty()) throw new IllegalArgumentException("chapter id empty");
-                writeChapterFile(value);
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta == null) {
-                    chMeta = new JSONObject();
-                    indexState.put("chaptersMeta", chMeta);
+                JSONObject toWrite = new JSONObject(value.toString());
+                // 若前端仅懒加载了元数据（未传 content）进行改名/移动，合并磁盘已有正文防止覆盖清空
+                if (!toWrite.has("content")) {
+                    JSONObject diskCh = readChapterFile(id);
+                    if (diskCh != null && diskCh.has("content")) {
+                        toWrite.put("content", diskCh.get("content"));
+                    }
                 }
-                chMeta.put(id, extractChapterMeta(value));
-                saveIndex();
+                int words = toWrite.has("content")
+                        ? countWords(toWrite.optString("content", ""))
+                        : toWrite.optInt("words", 0);
+                writeChapterFile(toWrite);
+
+                String bookId = toWrite.optString("bookId", "");
+                JSONObject book = findBookById(bookId);
+                if (book != null) {
+                    ensureBookSummaryFields(book);
+                    JSONObject newMeta = extractChapterMeta(toWrite, words);
+                    Object[] loc = locateChapterInShards(book, id);
+                    boolean structural = false;
+                    if (loc != null) {
+                        String sid = (String) loc[0];
+                        int idx = (Integer) loc[1];
+                        JSONObject sObj = (JSONObject) loc[2];
+                        JSONArray arr = sObj.optJSONArray("chapters");
+                        JSONObject prevMeta = arr.optJSONObject(idx);
+                        if (prevMeta != null && prevMeta.optLong("deletedAt", 0) > 0 && newMeta.optLong("deletedAt", 0) <= 0) {
+                            newMeta.put("deletedAt", prevMeta.optLong("deletedAt", 0));
+                            if (prevMeta.has("deleteReason")) newMeta.put("deleteReason", prevMeta.optString("deleteReason", "user"));
+                        }
+                        arr.put(idx, newMeta);
+                        writeShardFile(bookId, sid, arr);
+                        applyBookSummaryDelta(book, prevMeta, newMeta);
+                        String prevStatus = prevMeta == null ? "" : prevMeta.optString("status", "");
+                        if (!prevStatus.equals(newMeta.optString("status", ""))) structural = true;
+                    } else {
+                        JSONArray shards = book.optJSONArray("shards");
+                        if (shards == null) {
+                            shards = new JSONArray();
+                            book.put("shards", shards);
+                        }
+                        String targetSid;
+                        JSONArray targetArr;
+                        if (shards.length() == 0) {
+                            targetSid = formatShardId(1);
+                            shards.put(targetSid);
+                            targetArr = new JSONArray();
+                        } else {
+                            targetSid = shards.optString(shards.length() - 1, "0001");
+                            JSONObject tailObj = readShardObj(bookId, targetSid);
+                            targetArr = tailObj == null ? new JSONArray() : tailObj.optJSONArray("chapters");
+                            if (targetArr == null) targetArr = new JSONArray();
+                            if (targetArr.length() >= SHARD_SIZE) {
+                                int nextNum = Math.max(shards.length() + 1, parseShardNum(targetSid) + 1);
+                                targetSid = formatShardId(nextNum);
+                                shards.put(targetSid);
+                                targetArr = new JSONArray();
+                            }
+                        }
+                        targetArr.put(newMeta);
+                        writeShardFile(bookId, targetSid, targetArr);
+                        chapterShardCache.put(id, targetSid);
+                        applyBookSummaryDelta(book, null, newMeta);
+                        structural = true;
+                    }
+                    saveIndex(structural);
+                    res.put("bookSummary", book);
+                }
             } else if ("meta".equals(store)) {
                 String k = value.optString("k", "");
                 if (k.isEmpty()) throw new IllegalArgumentException("meta key empty");
+                if ("importRollback".equals(k)) {
+                    if (value.has("v") && value.opt("v") instanceof JSONObject) {
+                        AtomicFileOps.atomicWriteUtf8(rollbackFile, value.getJSONObject("v").toString());
+                    } else {
+                        AtomicFileOps.deleteWithBak(rollbackFile);
+                    }
+                    res.put("ok", true);
+                    return res;
+                }
                 JSONObject meta = indexState.optJSONObject("meta");
                 if (meta == null) {
                     meta = new JSONObject();
@@ -388,7 +1472,7 @@ public final class WriterFileStore {
                 } else {
                     meta.remove(k);
                 }
-                saveIndex();
+                saveIndex(false);
             }
             res.put("ok", true);
         } catch (Exception e) {
@@ -403,63 +1487,104 @@ public final class WriterFileStore {
 
     public synchronized JSONObject sDel(String store, String key, String reason) {
         JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止删除");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
         long now = System.currentTimeMillis();
         String rsn = (reason == null || reason.isEmpty()) ? "user" : reason;
         try {
             if ("books".equals(store)) {
-                JSONArray books = indexState.optJSONArray("books");
-                if (books != null) {
-                    for (int i = 0; i < books.length(); i++) {
-                        JSONObject b = books.optJSONObject(i);
-                        if (b != null && key.equals(b.optString("id", ""))) {
-                            b.put("deletedAt", now);
-                            b.put("deleteReason", rsn);
+                JSONObject book = findBookById(key);
+                if (book != null) {
+                    book.put("deletedAt", now);
+                    book.put("deleteReason", rsn);
+                    JSONArray shards = book.optJSONArray("shards");
+                    if (shards != null) {
+                        for (int si = 0; si < shards.length(); si++) {
+                            String sid = shards.optString(si, "");
+                            JSONObject sObj = readShardObj(key, sid);
+                            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                            if (arr == null) continue;
+                            boolean shardChanged = false;
+                            for (int j = 0; j < arr.length(); j++) {
+                                JSONObject cm = arr.optJSONObject(j);
+                                if (cm != null && cm.optLong("deletedAt", 0) <= 0) {
+                                    cm.put("deletedAt", now);
+                                    cm.put("deleteReason", rsn);
+                                    shardChanged = true;
+                                    String cid = cm.optString("id", "");
+                                    try {
+                                        JSONObject full = readChapterFile(cid);
+                                        if (full != null) {
+                                            full.put("deletedAt", now);
+                                            full.put("deleteReason", rsn);
+                                            writeChapterFile(full);
+                                        }
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                            }
+                            if (shardChanged) writeShardFile(key, sid, arr);
                         }
                     }
+                    recomputeBookSummaryFromShards(book);
                 }
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta != null) {
-                    Iterator<String> it = chMeta.keys();
-                    while (it.hasNext()) {
-                        String cid = it.next();
-                        JSONObject cm = chMeta.optJSONObject(cid);
-                        if (cm != null && key.equals(cm.optString("bookId", "")) && cm.optLong("deletedAt", 0) <= 0) {
-                            cm.put("deletedAt", now);
-                            cm.put("deleteReason", rsn);
-                            try {
-                                JSONObject full = readChapterFile(cid);
-                                if (full != null) {
-                                    full.put("deletedAt", now);
-                                    full.put("deleteReason", rsn);
-                                    writeChapterFile(full);
-                                }
-                            } catch (Exception ignored) {
+                saveIndex(true);
+            } else if ("chapters".equals(store)) {
+                JSONObject full = readChapterFile(key);
+                String bookId = full == null ? "" : full.optString("bookId", "");
+                if (bookId.isEmpty()) {
+                    // 兜底在各书中查找
+                    JSONArray books = indexState.optJSONArray("books");
+                    if (books != null) {
+                        for (int i = 0; i < books.length(); i++) {
+                            JSONObject b = books.optJSONObject(i);
+                            if (b != null && locateChapterInShards(b, key) != null) {
+                                bookId = b.optString("id", "");
+                                break;
                             }
                         }
                     }
                 }
-                saveIndex();
-            } else if ("chapters".equals(store)) {
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta != null) {
-                    JSONObject cm = chMeta.optJSONObject(key);
-                    if (cm != null) {
-                        cm.put("deletedAt", now);
-                        cm.put("deleteReason", rsn);
-                    }
-                }
-                JSONObject full = readChapterFile(key);
                 if (full != null) {
                     full.put("deletedAt", now);
                     full.put("deleteReason", rsn);
                     writeChapterFile(full);
                 }
-                saveIndex();
+                JSONObject book = findBookById(bookId);
+                if (book != null) {
+                    Object[] loc = locateChapterInShards(book, key);
+                    if (loc != null) {
+                        String sid = (String) loc[0];
+                        int idx = (Integer) loc[1];
+                        JSONObject sObj = (JSONObject) loc[2];
+                        JSONArray arr = sObj.optJSONArray("chapters");
+                        JSONObject prev = arr.optJSONObject(idx);
+                        JSONObject next = new JSONObject(prev.toString());
+                        next.put("deletedAt", now);
+                        next.put("deleteReason", rsn);
+                        arr.put(idx, next);
+                        writeShardFile(bookId, sid, arr);
+                        applyBookSummaryDelta(book, prev, next);
+                    }
+                    res.put("bookSummary", book);
+                }
+                saveIndex(true);
             } else if ("meta".equals(store)) {
-                JSONObject meta = indexState.optJSONObject("meta");
-                if (meta != null) {
-                    meta.remove(key);
-                    saveIndex();
+                if ("importRollback".equals(key)) {
+                    AtomicFileOps.deleteWithBak(rollbackFile);
+                } else {
+                    JSONObject meta = indexState.optJSONObject("meta");
+                    if (meta != null) {
+                        meta.remove(key);
+                        saveIndex(false);
+                    }
                 }
             }
             res.put("ok", true);
@@ -474,59 +1599,127 @@ public final class WriterFileStore {
         return res;
     }
 
-    public synchronized JSONObject replaceLibrary(JSONArray newBooks, JSONArray newChapters) {
+    public synchronized JSONObject saveImportRollback() {
         JSONObject res = new JSONObject();
-        try {
-            Set<String> newIds = new HashSet<>();
-            JSONObject nextChaptersMeta = new JSONObject();
-            for (int i = 0; i < newChapters.length(); i++) {
-                JSONObject ch = new JSONObject(newChapters.getJSONObject(i).toString());
-                ch.remove("deletedAt");
-                ch.remove("deleteReason");
-                String id = ch.optString("id", "");
-                if (id.isEmpty()) continue;
-                newIds.add(id);
-                writeChapterFile(ch);
-                nextChaptersMeta.put(id, extractChapterMeta(ch));
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式");
+            } catch (JSONException ignored) {
             }
-
-            // Retain soft-deleted chapters in recycle bin unless explicitly overwritten by same id
-            JSONObject oldMeta = indexState.optJSONObject("chaptersMeta");
-            if (oldMeta != null) {
-                Iterator<String> it = oldMeta.keys();
-                while (it.hasNext()) {
-                    String oldId = it.next();
-                    if (!newIds.contains(oldId)) {
-                        JSONObject cm = oldMeta.optJSONObject(oldId);
-                        if (cm != null && cm.optLong("deletedAt", 0) > 0) {
-                            nextChaptersMeta.put(oldId, cm);
-                        } else {
-                            AtomicFileOps.deleteWithBak(chapterFile(oldId));
+            return res;
+        }
+        try {
+            JSONObject rb = new JSONObject();
+            rb.put("at", System.currentTimeMillis());
+            rb.put("books", getActiveBooks());
+            JSONArray activeIds = new JSONArray();
+            JSONArray books = indexState.optJSONArray("books");
+            if (books != null) {
+                for (int i = 0; i < books.length(); i++) {
+                    JSONObject b = books.optJSONObject(i);
+                    if (b == null || b.optLong("deletedAt", 0) > 0) continue;
+                    String bid = b.optString("id", "");
+                    JSONArray shards = b.optJSONArray("shards");
+                    if (shards == null) continue;
+                    for (int si = 0; si < shards.length(); si++) {
+                        JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                        JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                        if (arr == null) continue;
+                        for (int j = 0; j < arr.length(); j++) {
+                            JSONObject cm = arr.optJSONObject(j);
+                            if (cm != null && cm.optLong("deletedAt", 0) <= 0) {
+                                activeIds.put(cm.optString("id", ""));
+                            }
                         }
                     }
                 }
             }
-
-            JSONArray nextBooks = new JSONArray();
-            for (int i = 0; i < newBooks.length(); i++) {
-                JSONObject b = new JSONObject(newBooks.getJSONObject(i).toString());
-                b.remove("deletedAt");
-                b.remove("deleteReason");
-                nextBooks.put(b);
+            rb.put("chapterIds", activeIds);
+            AtomicFileOps.atomicWriteUtf8(rollbackFile, rb.toString());
+            res.put("ok", true);
+            res.put("booksCount", rb.getJSONArray("books").length());
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage());
+            } catch (JSONException ignored) {
             }
+        }
+        return res;
+    }
+
+    public synchronized JSONObject restoreImportRollback() {
+        JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        try {
+            if (!rollbackFile.exists() || !rollbackFile.isFile()) {
+                res.put("ok", false);
+                res.put("msg", "没有可用的回滚快照");
+                return res;
+            }
+            String raw = AtomicFileOps.stripUtf8Bom(
+                    new String(AtomicFileOps.readAllBytes(rollbackFile), StandardCharsets.UTF_8));
+            JSONObject rb = new JSONObject(raw);
+            if (rb.has("chapters")) {
+                return replaceLibrary(rb.getJSONArray("books"), rb.getJSONArray("chapters"));
+            }
+            JSONArray prevBooks = rb.optJSONArray("books");
+            JSONArray prevChIds = rb.optJSONArray("chapterIds");
+            Set<String> keepChIds = new HashSet<>();
+            if (prevChIds != null) {
+                for (int i = 0; i < prevChIds.length(); i++) {
+                    keepChIds.add(prevChIds.optString(i, ""));
+                }
+            }
+            JSONArray rebuilt = new JSONArray();
+            Map<String, List<JSONObject>> byBook = new LinkedHashMap<>();
+            if (prevBooks != null) {
+                for (int i = 0; i < prevBooks.length(); i++) {
+                    JSONObject b = prevBooks.optJSONObject(i);
+                    if (b != null) byBook.put(b.optString("id", ""), new ArrayList<JSONObject>());
+                }
+            }
+            for (String cid : keepChIds) {
+                JSONObject full = readChapterFile(cid);
+                if (full == null || full.optLong("deletedAt", 0) > 0) continue;
+                String bid = full.optString("bookId", "");
+                List<JSONObject> list = byBook.get(bid);
+                if (list != null) {
+                    list.add(extractChapterMeta(full, countWords(full.optString("content", ""))));
+                }
+            }
+            chapterShardCache.clear();
+            if (prevBooks != null) {
+                for (int i = 0; i < prevBooks.length(); i++) {
+                    JSONObject b = prevBooks.optJSONObject(i);
+                    if (b == null) continue;
+                    JSONObject nb = new JSONObject(b.toString());
+                    List<JSONObject> list = byBook.get(nb.optString("id", ""));
+                    if (list == null) list = new ArrayList<>();
+                    writeAllShardsAndSummarizeBook(nb, list);
+                    rebuilt.put(nb);
+                }
+            }
+            // 保留回收站中的书
             JSONArray oldBooks = indexState.optJSONArray("books");
             if (oldBooks != null) {
                 for (int i = 0; i < oldBooks.length(); i++) {
                     JSONObject ob = oldBooks.optJSONObject(i);
-                    if (ob != null && ob.optLong("deletedAt", 0) > 0) {
-                        nextBooks.put(ob);
-                    }
+                    if (ob != null && ob.optLong("deletedAt", 0) > 0) rebuilt.put(ob);
                 }
             }
-
-            indexState.put("books", nextBooks);
-            indexState.put("chaptersMeta", nextChaptersMeta);
-            saveIndex();
+            indexState.put("books", rebuilt);
+            saveIndex(true);
+            AtomicFileOps.deleteWithBak(rollbackFile);
             res.put("ok", true);
         } catch (Exception e) {
             try {
@@ -538,34 +1731,238 @@ public final class WriterFileStore {
         return res;
     }
 
-    /** 追加合并导入：保留现有书库，仅追加新书与新章（不覆盖已有内容）。 */
-    public synchronized JSONObject appendLibrary(JSONArray addBooks, JSONArray addChapters) {
+    public synchronized JSONObject replaceLibrary(JSONArray newBooks, JSONArray newChapters) {
         JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止覆盖");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
         try {
-            JSONArray books = indexState.optJSONArray("books");
-            if (books == null) books = new JSONArray();
-            JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-            if (chMeta == null) chMeta = new JSONObject();
+            Set<String> keepRecycleIds = new HashSet<>();
+            JSONArray nextBooks = new JSONArray();
+            Map<String, List<JSONObject>> byBook = new LinkedHashMap<>();
 
-            for (int i = 0; i < addChapters.length(); i++) {
-                JSONObject ch = new JSONObject(addChapters.getJSONObject(i).toString());
+            for (int i = 0; i < newBooks.length(); i++) {
+                JSONObject b = new JSONObject(newBooks.getJSONObject(i).toString());
+                b.remove("deletedAt");
+                b.remove("deleteReason");
+                String bid = b.optString("id", "");
+                if (!bid.isEmpty()) byBook.put(bid, new ArrayList<JSONObject>());
+                nextBooks.put(b);
+            }
+
+            Set<String> newIds = new HashSet<>();
+            for (int i = 0; i < newChapters.length(); i++) {
+                JSONObject ch = new JSONObject(newChapters.getJSONObject(i).toString());
                 ch.remove("deletedAt");
                 ch.remove("deleteReason");
                 String id = ch.optString("id", "");
                 if (id.isEmpty()) continue;
-                writeChapterFile(ch);
-                chMeta.put(id, extractChapterMeta(ch));
+                newIds.add(id);
+                writeChapterFile(ch, true);
+                String bid = ch.optString("bookId", "");
+                List<JSONObject> list = byBook.get(bid);
+                if (list != null) {
+                    list.add(extractChapterMeta(ch, countWords(ch.optString("content", ""))));
+                }
             }
-            for (int i = 0; i < addBooks.length(); i++) {
-                JSONObject b = new JSONObject(addBooks.getJSONObject(i).toString());
-                b.remove("deletedAt");
-                b.remove("deleteReason");
-                books.put(b);
+
+            // 清理未被替换的旧活跃章文件，保留回收站中的书与章
+            JSONArray oldBooks = indexState.optJSONArray("books");
+            if (oldBooks != null) {
+                for (int i = 0; i < oldBooks.length(); i++) {
+                    JSONObject ob = oldBooks.optJSONObject(i);
+                    if (ob == null) continue;
+                    String obid = ob.optString("id", "");
+                    boolean oldDeleted = ob.optLong("deletedAt", 0) > 0;
+                    JSONArray oldShards = ob.optJSONArray("shards");
+                    List<JSONObject> deletedChaptersOfActiveBook = new ArrayList<>();
+                    if (oldShards != null) {
+                        for (int si = 0; si < oldShards.length(); si++) {
+                            JSONObject sObj = readShardObj(obid, oldShards.optString(si, ""));
+                            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                            if (arr == null) continue;
+                            for (int j = 0; j < arr.length(); j++) {
+                                JSONObject cm = arr.optJSONObject(j);
+                                if (cm == null) continue;
+                                String cid = cm.optString("id", "");
+                                if (cm.optLong("deletedAt", 0) > 0 && !newIds.contains(cid)) {
+                                    keepRecycleIds.add(cid);
+                                    if (!oldDeleted && byBook.containsKey(obid)) {
+                                        deletedChaptersOfActiveBook.add(cm);
+                                    }
+                                } else if (!newIds.contains(cid)) {
+                                    AtomicFileOps.deleteWithBak(chapterFile(cid));
+                                }
+                            }
+                        }
+                    }
+                    if (!deletedChaptersOfActiveBook.isEmpty()) {
+                        byBook.get(obid).addAll(deletedChaptersOfActiveBook);
+                    }
+                    if (oldDeleted) {
+                        nextBooks.put(ob);
+                    } else if (!byBook.containsKey(obid)) {
+                        deleteBookMetaDir(obid);
+                    }
+                }
             }
-            indexState.put("books", books);
-            indexState.put("chaptersMeta", chMeta);
-            saveIndex();
+
+            chapterShardCache.clear();
+            for (int i = 0; i < nextBooks.length(); i++) {
+                JSONObject nb = nextBooks.optJSONObject(i);
+                if (nb == null || nb.optLong("deletedAt", 0) > 0) continue;
+                String bid = nb.optString("id", "");
+                List<JSONObject> chs = byBook.get(bid);
+                if (chs == null) chs = new ArrayList<>();
+                writeAllShardsAndSummarizeBook(nb, chs);
+            }
+
+            indexState.put("books", nextBooks);
+            saveIndex(true);
             res.put("ok", true);
+            res.put("books", getActiveBooks());
+        } catch (Exception e) {
+            try {
+                res.put("ok", false);
+                res.put("msg", e.getMessage());
+            } catch (JSONException ignored) {
+            }
+        }
+        return res;
+    }
+
+    /**
+     * 追加合并导入（支持分批多次调用）：保留现有书库与已有分片，按 bookId 追加到尾部分片（满 1000 章自动开新分片）。
+     */
+    public synchronized JSONObject appendLibrary(JSONArray addBooks, JSONArray addChapters) {
+        JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+                res.put("msg", loadError != null ? loadError : "只读安全模式：禁止导入");
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
+        try {
+            JSONArray books = indexState.optJSONArray("books");
+            if (books == null) books = new JSONArray();
+
+            Map<String, JSONObject> bookMap = new LinkedHashMap<>();
+            for (int i = 0; i < books.length(); i++) {
+                JSONObject b = books.optJSONObject(i);
+                if (b != null) bookMap.put(b.optString("id", ""), b);
+            }
+
+            if (addBooks != null) {
+                for (int i = 0; i < addBooks.length(); i++) {
+                    JSONObject rawB = addBooks.optJSONObject(i);
+                    if (rawB == null) continue;
+                    String bid = rawB.optString("id", "");
+                    if (bid.isEmpty() || bookMap.containsKey(bid)) continue;
+                    JSONObject b = new JSONObject(rawB.toString());
+                    b.remove("deletedAt");
+                    b.remove("deleteReason");
+                    ensureBookSummaryFields(b);
+                    books.put(b);
+                    bookMap.put(bid, b);
+                }
+            }
+
+            // 先写所有章正文文件，并按 bookId 分组新章元数据
+            Map<String, List<JSONObject>> newMetaByBook = new LinkedHashMap<>();
+            if (addChapters != null) {
+                for (int i = 0; i < addChapters.length(); i++) {
+                    JSONObject rawC = addChapters.optJSONObject(i);
+                    if (rawC == null) continue;
+                    JSONObject ch = new JSONObject(rawC.toString());
+                    ch.remove("deletedAt");
+                    ch.remove("deleteReason");
+                    String id = ch.optString("id", "");
+                    String bid = ch.optString("bookId", "");
+                    if (id.isEmpty() || bid.isEmpty()) continue;
+                    writeChapterFile(ch, true);
+                    int w = countWords(ch.optString("content", ""));
+                    JSONObject cm = extractChapterMeta(ch, w);
+                    List<JSONObject> list = newMetaByBook.get(bid);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        newMetaByBook.put(bid, list);
+                    }
+                    list.add(cm);
+                }
+            }
+
+            // 逐本书追加到尾部分片（O(本批书数 + 尾片写入)，不重读前面已完成分片！）
+            for (Map.Entry<String, List<JSONObject>> entry : newMetaByBook.entrySet()) {
+                String bid = entry.getKey();
+                List<JSONObject> incoming = entry.getValue();
+                JSONObject book = bookMap.get(bid);
+                if (book == null) continue;
+                ensureBookSummaryFields(book);
+
+                JSONArray shards = book.optJSONArray("shards");
+                if (shards == null) {
+                    shards = new JSONArray();
+                    book.put("shards", shards);
+                }
+
+                String curShardId;
+                JSONArray curArr;
+                if (shards.length() == 0) {
+                    curShardId = formatShardId(1);
+                    shards.put(curShardId);
+                    curArr = new JSONArray();
+                } else {
+                    curShardId = shards.optString(shards.length() - 1, "0001");
+                    JSONObject tailObj = readShardObj(bid, curShardId);
+                    curArr = tailObj == null ? new JSONArray() : tailObj.optJSONArray("chapters");
+                    if (curArr == null) curArr = new JSONArray();
+                }
+
+                int addedActive = 0;
+                long addedWords = 0;
+                int addedBox = 0;
+                int addedDraft = 0;
+                int maxSeq = book.optInt("maxSeq", 0);
+
+                for (JSONObject cm : incoming) {
+                    if (curArr.length() >= SHARD_SIZE) {
+                        writeShardFile(bid, curShardId, curArr);
+                        int nextNum = Math.max(shards.length() + 1, parseShardNum(curShardId) + 1);
+                        curShardId = formatShardId(nextNum);
+                        shards.put(curShardId);
+                        curArr = new JSONArray();
+                    }
+                    curArr.put(cm);
+                    chapterShardCache.put(cm.optString("id", ""), curShardId);
+                    addedActive++;
+                    addedWords += Math.max(0, cm.optInt("words", 0));
+                    if ("done".equals(cm.optString("status", "draft"))) addedBox++;
+                    else addedDraft++;
+                    int seq = cm.optInt("seq", 0);
+                    if (seq > maxSeq) maxSeq = seq;
+                }
+                writeShardFile(bid, curShardId, curArr);
+
+                book.put("chaptersCount", book.optInt("chaptersCount", 0) + addedActive);
+                book.put("words", book.optLong("words", 0L) + addedWords);
+                book.put("boxCount", book.optInt("boxCount", 0) + addedBox);
+                book.put("draftCount", book.optInt("draftCount", 0) + addedDraft);
+                book.put("maxSeq", maxSeq);
+            }
+
+            indexState.put("books", books);
+            saveIndex(true);
+            res.put("ok", true);
+            res.put("books", getActiveBooks());
         } catch (Exception e) {
             try {
                 res.put("ok", false);
@@ -578,37 +1975,40 @@ public final class WriterFileStore {
 
     public synchronized JSONObject listRecycle() throws JSONException {
         JSONArray bks = new JSONArray();
-        Set<String> delBooks = deletedBookIds();
-        JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
+        JSONArray chs = new JSONArray();
         JSONArray books = indexState.optJSONArray("books");
         if (books != null) {
             for (int i = 0; i < books.length(); i++) {
                 JSONObject b = books.optJSONObject(i);
-                if (b != null && b.optLong("deletedAt", 0) > 0) {
-                    JSONObject copy = new JSONObject(b.toString());
-                    int chCnt = 0;
-                    if (chMeta != null) {
-                        String bid = b.optString("id", "");
-                        Iterator<String> it = chMeta.keys();
-                        while (it.hasNext()) {
-                            JSONObject cm = chMeta.optJSONObject(it.next());
-                            if (cm != null && bid.equals(cm.optString("bookId", "")) && !"evict".equals(cm.optString("deleteReason", ""))) {
-                                chCnt++;
+                if (b == null) continue;
+                String bid = b.optString("id", "");
+                boolean bookDeleted = b.optLong("deletedAt", 0) > 0;
+                if (!bookDeleted && b.optInt("deletedCount", 0) <= 0) continue;
+
+                int nonEvictDeleted = 0;
+                JSONArray shards = b.optJSONArray("shards");
+                if (shards != null) {
+                    for (int si = 0; si < shards.length(); si++) {
+                        JSONObject sObj = readShardObj(bid, shards.optString(si, ""));
+                        JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                        if (arr == null) continue;
+                        for (int j = 0; j < arr.length(); j++) {
+                            JSONObject cm = arr.optJSONObject(j);
+                            if (cm == null) continue;
+                            if (cm.optLong("deletedAt", 0) > 0) {
+                                if (bookDeleted) {
+                                    if (!"evict".equals(cm.optString("deleteReason", ""))) nonEvictDeleted++;
+                                } else {
+                                    chs.put(cm);
+                                }
                             }
                         }
                     }
-                    copy.put("chapterCount", chCnt);
-                    bks.put(copy);
                 }
-            }
-        }
-        JSONArray chs = new JSONArray();
-        if (chMeta != null) {
-            Iterator<String> it = chMeta.keys();
-            while (it.hasNext()) {
-                JSONObject cm = chMeta.optJSONObject(it.next());
-                if (cm != null && cm.optLong("deletedAt", 0) > 0 && !delBooks.contains(cm.optString("bookId", ""))) {
-                    chs.put(cm);
+                if (bookDeleted) {
+                    JSONObject copy = new JSONObject(b.toString());
+                    copy.put("chapterCount", nonEvictDeleted);
+                    bks.put(copy);
                 }
             }
         }
@@ -620,65 +2020,94 @@ public final class WriterFileStore {
 
     public synchronized JSONObject restoreRecycle(String kind, String id) {
         JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
         try {
             if ("book".equals(kind)) {
-                JSONArray books = indexState.optJSONArray("books");
-                if (books != null) {
-                    for (int i = 0; i < books.length(); i++) {
-                        JSONObject b = books.optJSONObject(i);
-                        if (b != null && id.equals(b.optString("id", ""))) {
-                            b.remove("deletedAt");
-                            b.remove("deleteReason");
-                        }
-                    }
-                }
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta != null) {
-                    Iterator<String> it = chMeta.keys();
-                    while (it.hasNext()) {
-                        String cid = it.next();
-                        JSONObject cm = chMeta.optJSONObject(cid);
-                        if (cm != null && id.equals(cm.optString("bookId", "")) && !"evict".equals(cm.optString("deleteReason", ""))) {
-                            cm.remove("deletedAt");
-                            cm.remove("deleteReason");
-                            JSONObject full = readChapterFile(cid);
-                            if (full != null) {
-                                full.remove("deletedAt");
-                                full.remove("deleteReason");
-                                writeChapterFile(full);
+                JSONObject book = findBookById(id);
+                if (book != null) {
+                    book.remove("deletedAt");
+                    book.remove("deleteReason");
+                    JSONArray shards = book.optJSONArray("shards");
+                    if (shards != null) {
+                        for (int si = 0; si < shards.length(); si++) {
+                            String sid = shards.optString(si, "");
+                            JSONObject sObj = readShardObj(id, sid);
+                            JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                            if (arr == null) continue;
+                            boolean shardChanged = false;
+                            for (int j = 0; j < arr.length(); j++) {
+                                JSONObject cm = arr.optJSONObject(j);
+                                if (cm != null && cm.optLong("deletedAt", 0) > 0
+                                        && !"evict".equals(cm.optString("deleteReason", ""))) {
+                                    cm.remove("deletedAt");
+                                    cm.remove("deleteReason");
+                                    shardChanged = true;
+                                    String cid = cm.optString("id", "");
+                                    JSONObject full = readChapterFile(cid);
+                                    if (full != null) {
+                                        full.remove("deletedAt");
+                                        full.remove("deleteReason");
+                                        writeChapterFile(full);
+                                    }
+                                }
                             }
+                            if (shardChanged) writeShardFile(id, sid, arr);
                         }
                     }
+                    recomputeBookSummaryFromShards(book);
                 }
-                saveIndex();
+                saveIndex(true);
             } else if ("chapter".equals(kind)) {
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                JSONObject cm = chMeta == null ? null : chMeta.optJSONObject(id);
-                if (cm != null) {
-                    cm.remove("deletedAt");
-                    cm.remove("deleteReason");
-                    String bookId = cm.optString("bookId", "");
-                    // If parent book was deleted, restore parent book too so chapter is visible
+                JSONObject full = readChapterFile(id);
+                String bookId = full == null ? "" : full.optString("bookId", "");
+                if (bookId.isEmpty()) {
                     JSONArray books = indexState.optJSONArray("books");
                     if (books != null) {
                         for (int i = 0; i < books.length(); i++) {
                             JSONObject b = books.optJSONObject(i);
-                            if (b != null && bookId.equals(b.optString("id", ""))) {
-                                b.remove("deletedAt");
-                                b.remove("deleteReason");
+                            if (b != null && locateChapterInShards(b, id) != null) {
+                                bookId = b.optString("id", "");
+                                break;
                             }
                         }
                     }
                 }
-                JSONObject full = readChapterFile(id);
                 if (full != null) {
                     full.remove("deletedAt");
                     full.remove("deleteReason");
                     writeChapterFile(full);
                 }
-                saveIndex();
+                JSONObject book = findBookById(bookId);
+                if (book != null) {
+                    book.remove("deletedAt");
+                    book.remove("deleteReason");
+                    Object[] loc = locateChapterInShards(book, id);
+                    if (loc != null) {
+                        String sid = (String) loc[0];
+                        int idx = (Integer) loc[1];
+                        JSONObject sObj = (JSONObject) loc[2];
+                        JSONArray arr = sObj.optJSONArray("chapters");
+                        JSONObject prev = arr.optJSONObject(idx);
+                        JSONObject next = new JSONObject(prev.toString());
+                        next.remove("deletedAt");
+                        next.remove("deleteReason");
+                        arr.put(idx, next);
+                        writeShardFile(bookId, sid, arr);
+                        applyBookSummaryDelta(book, prev, next);
+                    }
+                }
+                saveIndex(true);
             }
             res.put("ok", true);
+            res.put("books", getActiveBooks());
+            res.put("recycleCount", countRecycleItems());
         } catch (Exception e) {
             try {
                 res.put("ok", false);
@@ -691,6 +2120,14 @@ public final class WriterFileStore {
 
     public synchronized JSONObject purgeRecycle(String kind, String id) {
         JSONObject res = new JSONObject();
+        if (readonly) {
+            try {
+                res.put("ok", false);
+                res.put("readonly", true);
+            } catch (JSONException ignored) {
+            }
+            return res;
+        }
         try {
             if ("book".equals(kind)) {
                 JSONArray books = indexState.optJSONArray("books");
@@ -698,32 +2135,70 @@ public final class WriterFileStore {
                 if (books != null) {
                     for (int i = 0; i < books.length(); i++) {
                         JSONObject b = books.optJSONObject(i);
-                        if (b != null && !id.equals(b.optString("id", ""))) nextBooks.put(b);
+                        if (b == null) continue;
+                        if (id.equals(b.optString("id", ""))) {
+                            JSONArray shards = b.optJSONArray("shards");
+                            if (shards != null) {
+                                for (int si = 0; si < shards.length(); si++) {
+                                    JSONObject sObj = readShardObj(id, shards.optString(si, ""));
+                                    JSONArray arr = sObj == null ? null : sObj.optJSONArray("chapters");
+                                    if (arr == null) continue;
+                                    for (int j = 0; j < arr.length(); j++) {
+                                        JSONObject cm = arr.optJSONObject(j);
+                                        if (cm != null) {
+                                            String cid = cm.optString("id", "");
+                                            chapterShardCache.remove(cid);
+                                            AtomicFileOps.deleteWithBak(chapterFile(cid));
+                                        }
+                                    }
+                                }
+                            }
+                            deleteBookMetaDir(id);
+                        } else {
+                            nextBooks.put(b);
+                        }
                     }
                 }
                 indexState.put("books", nextBooks);
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta != null) {
-                    Iterator<String> it = chMeta.keys();
-                    Set<String> drop = new HashSet<>();
-                    while (it.hasNext()) {
-                        String cid = it.next();
-                        JSONObject cm = chMeta.optJSONObject(cid);
-                        if (cm != null && id.equals(cm.optString("bookId", ""))) drop.add(cid);
-                    }
-                    for (String cid : drop) {
-                        chMeta.remove(cid);
-                        AtomicFileOps.deleteWithBak(chapterFile(cid));
+                saveIndex(true);
+            } else if ("chapter".equals(kind)) {
+                JSONObject full = readChapterFile(id);
+                String bookId = full == null ? "" : full.optString("bookId", "");
+                if (bookId.isEmpty()) {
+                    JSONArray books = indexState.optJSONArray("books");
+                    if (books != null) {
+                        for (int i = 0; i < books.length(); i++) {
+                            JSONObject b = books.optJSONObject(i);
+                            if (b != null && locateChapterInShards(b, id) != null) {
+                                bookId = b.optString("id", "");
+                                break;
+                            }
+                        }
                     }
                 }
-                saveIndex();
-            } else if ("chapter".equals(kind)) {
-                JSONObject chMeta = indexState.optJSONObject("chaptersMeta");
-                if (chMeta != null) chMeta.remove(id);
+                JSONObject book = findBookById(bookId);
+                if (book != null) {
+                    Object[] loc = locateChapterInShards(book, id);
+                    if (loc != null) {
+                        String sid = (String) loc[0];
+                        int idx = (Integer) loc[1];
+                        JSONObject sObj = (JSONObject) loc[2];
+                        JSONArray arr = sObj.optJSONArray("chapters");
+                        JSONObject prev = arr.optJSONObject(idx);
+                        JSONArray kept = new JSONArray();
+                        for (int j = 0; j < arr.length(); j++) {
+                            if (j != idx) kept.put(arr.opt(j));
+                        }
+                        writeShardFile(bookId, sid, kept);
+                        applyBookSummaryDelta(book, prev, null);
+                    }
+                }
+                chapterShardCache.remove(id);
                 AtomicFileOps.deleteWithBak(chapterFile(id));
-                saveIndex();
+                saveIndex(true);
             }
             res.put("ok", true);
+            res.put("recycleCount", countRecycleItems());
         } catch (Exception e) {
             try {
                 res.put("ok", false);
@@ -735,10 +2210,12 @@ public final class WriterFileStore {
     }
 
     public synchronized void setPending(JSONObject pend) throws IOException {
+        if (readonly) throw new IOException("只读安全模式：禁止写入草稿");
         AtomicFileOps.atomicWriteUtf8(pendingFile, pend.toString());
     }
 
     public synchronized void clearPending() {
+        if (readonly) return;
         AtomicFileOps.deleteWithBak(pendingFile);
     }
 
@@ -749,12 +2226,13 @@ public final class WriterFileStore {
         out.put("schemaVersion", CURRENT_SCHEMA_VERSION);
         out.put("at", nowMs);
         out.put("books", getActiveBooks());
-        out.put("chapters", getActiveChapters());
+        JSONArray chs = getActiveChapters();
+        out.put("chapters", chs);
         JSONObject meta = indexState.optJSONObject("meta");
         if (meta != null && meta.has("cfg")) {
             out.put("cfg", meta.opt("cfg"));
         }
-        return out.toString(1);
+        return chs.length() > 1000 ? out.toString() : out.toString(1);
     }
 
     public synchronized String getLastAutoBackupYmd() {
@@ -763,6 +2241,7 @@ public final class WriterFileStore {
     }
 
     public synchronized void setLastAutoBackupYmd(String ymd) {
+        if (readonly) return;
         try {
             JSONObject meta = indexState.optJSONObject("meta");
             if (meta == null) {
@@ -770,7 +2249,7 @@ public final class WriterFileStore {
                 indexState.put("meta", meta);
             }
             meta.put("lastAutoBackupYmd", ymd);
-            saveIndex();
+            saveIndex(false);
         } catch (Exception ignored) {
         }
     }
