@@ -1678,8 +1678,12 @@
     const ls = lineStartOf(cur);
     const top = hist.undo.length ? hist.undo[hist.undo.length - 1] : null;
     const tailOfCur = String(cur).slice(ls.length);          // 末行内容（最后那个换行之后）
+    const isLineMergeUndo = top !== null && top !== cur && top.length > cur.length && top.indexOf('\n', ls.length) >= 0;
     let target;
-    if(ls && /^[ \t\u3000]*$/.test(tailOfCur)){
+    if(isLineMergeUndo){
+      // v1.4.16 G4：段首退格合并过段落时，Undo 一次直接退回合并前的两段及缩进
+      target = hist.undo.pop();
+    }else if(ls && /^[ \t\u3000]*$/.test(tailOfCur)){
       // v1.4.0 F3：末尾这条自动空行现在带全角缩进，按「一行空内容」整条撤掉，
       // 退回到换行前的状态（换行 + 缩进一起消失），不用按两次。
       target = ls.slice(0,-1);
@@ -4357,7 +4361,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.15（10415）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.16（10416）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -6088,7 +6092,57 @@
     if(e.key==='Enter'){ e.preventDefault(); ed.focus(); }
   });
 
+  // v1.4.16 G4：段首按退格时直接删掉换行（与该段前置缩进）并合并到上一段末尾，
+  // 不去逐个吃掉 \u3000\u3000；第一行段首停住不再删；合并后不触发文末补空行。
+  function handleParagraphHeadBackspace(e){
+    try{
+      if(!ed || !S.chId || X.readonly || ed.readOnly) return false;
+      if((e && e.isComposing) || mirrorState.composing) return false;
+      const v=ed.value||'';
+      const a=ed.selectionStart|0, b=ed.selectionEnd|0;
+      if(a!==b) return false;   // 有选区时交回浏览器正常删除选中内容
+      const ls=a>0?(v.lastIndexOf('\n',a-1)+1):0;
+      const nlAfter=v.indexOf('\n',ls);
+      const le=nlAfter<0?v.length:nlAfter;
+      const leadM=v.slice(ls,le).match(/^[ \t\u3000]+/);
+      const leadLen=leadM?leadM[0].length:0;
+      if(a>ls+leadLen) return false;   // 光标已在正文字符中间，走正常逐字退格
+      if(ls===0){
+        if(e && e.cancelable!==false) e.preventDefault();   // 第一行段首停住，不再往前删缩进
+        return true;
+      }
+      const prevLs=ls-1>0?(v.lastIndexOf('\n',ls-2)+1):0;
+      const prevLine=v.slice(prevLs,ls-1);
+      if(imgIdOfLine(prevLine)){
+        if(e && e.cancelable!==false) e.preventDefault();   // 不破坏插图引用标记行
+        return true;
+      }
+      if(e && e.cancelable!==false) e.preventDefault();
+      pushHist(v);
+      const caret=ls-1;
+      const delEnd=ls+leadLen;
+      programmatic=true;
+      try{
+        ed.setRangeText('', caret, delEnd, 'end');
+        ed.setSelectionRange(caret, caret);
+      }catch(err){}
+      programmatic=false;
+      syncLastEdValue();
+      captureEditCtx();
+      mirrorSchedule();
+      if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
+      scheduleSave();
+      renderEditStat(' · 未保存');
+      if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
+      else ensureCaretVisible();
+      return true;
+    }catch(err){ programmatic=false; return false; }
+  }
+
   ed.addEventListener('keydown',function(e){
+    if(e.key==='Backspace'){
+      if(handleParagraphHeadBackspace(e)) return;
+    }
     if(e.key==='Enter' && !e.isComposing){
       const snap = lineStartOf(ed.value);   // 本行开始前的状态 = 撤销要回到的地方
       e.preventDefault();
@@ -6105,6 +6159,9 @@
   });
 
   ed.addEventListener('beforeinput',function(e){
+    if(e && String(e.inputType||'')==='deleteContentBackward'){
+      if(handleParagraphHeadBackspace(e)) return;
+    }
     // P2-1：记下这次输入之前的状态，用来判断「是不是用户自己在删」
     try{
       _preInput={ len:(ed.value||'').length, type:String((e&&e.inputType)||'') };
