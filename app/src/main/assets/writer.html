@@ -751,17 +751,18 @@
     await sPut('books',book);
     renderBook(); show(vBook);
   }
-  function openChapter(id){
+  async function openChapter(id){
     flushSave();
     if(!hasNativeBridge()){ try{ history.pushState({v:'edit'},''); navDepth++; }catch(e){} }
     S.chId=id;
     const c=S.chapters[id];
     if(!c) return;
     let body=c.content||'';
+    let indentFixed=false;
     if(body.trim()===''){
-      if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; sPut('chapters',c); }
+      if(body!=='\u3000\u3000'){ body='\u3000\u3000'; c.content=body; indentFixed=true; }
     } else if(!/^[ \t\u3000]/.test(body)){
-      body='\u3000\u3000'+body; c.content=body; sPut('chapters',c);
+      body='\u3000\u3000'+body; c.content=body; indentFixed=true;
     }
     ed.value=body;
     $('#chTitle').value=c.title||'';
@@ -770,6 +771,13 @@
     renderEditStat();
     show(vEdit);
     loadHist(id);
+    if(indentFixed){
+      const ok=await sPut('chapters',c);
+      if(!ok){
+        markStorageBad();
+        toast('排版修正未保存');
+      }
+    }
   }
   function goBook(){
     if(!hasNativeBridge() && currentView()==='edit' && navDepth>0){
@@ -779,7 +787,7 @@
   }
 
   // ---------------- 保存（wc_pending 输入仅写内存，500ms 过桥落盘） ----------------
-  var saveTimer=null, pendingTimer=null, dirty=false, pendingDraft=null;
+  var saveTimer=null, pendingTimer=null, dirty=false, pendingDraft=null, saveSeq=0;
   function flushPendingBridge(){
     clearTimeout(pendingTimer);
     if(!pendingDraft) return;
@@ -787,6 +795,7 @@
     bridgeCall('setPending', snap).catch(function(){});
   }
   function scheduleSave(){
+    saveSeq++;
     dirty=true; renderEditStat(' · 未保存');
     if(S.chId){
       pendingDraft = { id:S.chId, content:ed.value, at:Date.now() };
@@ -800,6 +809,7 @@
     clearTimeout(pendingTimer);
     if(!dirty||!S.chId) return;
     const c=S.chapters[S.chId]; if(!c) return;
+    const mySeq = ++saveSeq;
     c.content=ed.value; c.updatedAt=Date.now(); dirty=false;
     try{
       const ok1=await sPut('chapters',c);
@@ -807,9 +817,11 @@
       let ok2=true;
       if(b){ b.updatedAt=Date.now(); ok2=await sPut('books',b); }
       if(!ok1||!ok2) throw new Error('storage-write-failed');
-      pendingDraft=null;
-      bridgeCall('clearPending').catch(function(){});
-      renderEditStat(' · '+fmtTime(c.updatedAt));
+      if(saveSeq === mySeq){
+        pendingDraft=null;
+        bridgeCall('clearPending').catch(function(){});
+        renderEditStat(' · '+fmtTime(c.updatedAt));
+      }
       scheduleAutoBackup();
     }catch(e){
       dirty=true;
@@ -820,6 +832,7 @@
   }
   window.__writerFlushOnPause = function(){
     if(dirty && S.chId){
+      saveSeq++;
       pendingDraft = { id:S.chId, content:ed.value, at:Date.now() };
       flushPendingBridge();
     }
@@ -839,10 +852,21 @@
     c.finalizedAt=Date.now();
     c.updatedAt=Date.now();
     dirty=false;
-    await sPut('chapters',c);
+    const ok=await sPut('chapters',c);
+    if(!ok){
+      c.status='draft'; c.finalizedAt=null;
+      dirty=true;
+      markStorageBad(); renderEditStat(' · 保存失败');
+      toast('定稿失败：写入没成功，已保留为草稿，请重试');
+      return;
+    }
 
     const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
-    if(b){ b.updatedAt=Date.now(); await sPut('books',b); }
+    if(b){
+      b.updatedAt=Date.now();
+      const okBook=await sPut('books',b);
+      if(!okBook){ markStorageBad(); toast('章节已定稿，但书本目录时间戳未保存'); }
+    }
 
     const r=await evict(c.bookId,false);
 
@@ -855,10 +879,10 @@
       toast('已定稿；稿箱满了，但「'+(oc.title||'最早那章')+'」还没导出过，也没发到工作区');
       sheet('稿箱满了', [
         { label:'导出「'+(oc.title||'最早那章')+'」并清出', fn:async function(){
-            const ok=await exportById(oc.id);
+            const okExp=await exportById(oc.id);
+            if(!okExp){ toast('导出没成功，先留着吧'); return; }
             const r2=await evict(c.bookId,true);
             if(r2.out.length) toast('「'+(r2.out[0].title||'')+'」已清出稿箱');
-            else if(!ok) toast('导出没成功，先留着吧');
         }},
         { label:'不用导出，直接删掉', danger:true, fn:async function(){
             const r2=await evict(c.bookId,true);
@@ -868,7 +892,9 @@
       ]);
       return;
     }
-    if(r.out.length){
+    if(r.failed){
+      // 保留 evict 的「顶出失败：这章没删掉，已放回稿箱」提示
+    } else if(r.out.length){
       toast('已定稿；稿箱满，「'+(r.out[0].title||'最早那章')+'」已顶出并删除');
     } else {
       toast('已定稿，进稿箱了');
@@ -882,18 +908,29 @@
   async function evict(bookId,force){
     const size=boxSize();
     const box=boxOf(bookId);
-    const out=[]; let blocked=null;
+    const out=[]; let blocked=null; let failed=false;
     while(box.length>size){
       const c=box[0];
       if(!force && !c.exportedAt && !c.sentAt){ blocked=c; break; }
       box.shift();
       delete S.chapters[c.id];
-      try{ await sDel('chapters',c.id,'evict'); }catch(e){}
-      try{ await sDel('meta',histKeyOf(c.id)); }catch(e){}
+      const ok=await sDel('chapters',c.id,'evict');
+      if(!ok){
+        S.chapters[c.id]=c;
+        box.unshift(c);
+        markStorageBad();
+        toast('顶出失败：这章没删掉，已放回稿箱');
+        failed=true;
+        break;
+      }
+      try{
+        const okHist=await sDel('meta',histKeyOf(c.id));
+        if(!okHist) markStorageBad();
+      }catch(e){ markStorageBad(); }
       await logEvicted(c);
       out.push(c);
     }
-    return { out:out, blocked:blocked };
+    return { out:out, blocked:blocked, failed:failed };
   }
 
   // v1.1：被顶出稿箱的章留一条记录，别让它无声消失
@@ -904,9 +941,11 @@
       arr.push({ id:c.id, bookId:c.bookId, title:c.title||'未命名', at:Date.now(),
         exportedAt:c.exportedAt||null, sentAt:c.sentAt||null });
       while(arr.length>30) arr.shift();
-      await sPut('meta',{k:'evicted', v:arr});
+      const ok=await sPut('meta',{k:'evicted', v:arr});
+      if(!ok){ markStorageBad(); return false; }
       S.evicted=arr;
-    }catch(e){}
+      return true;
+    }catch(e){ markStorageBad(); return false; }
   }
   function evictedOf(bookId){
     return (S.evicted||[]).filter(function(x){ return x.bookId===bookId; });
@@ -1535,6 +1574,23 @@
     if(!S.chId) return false;
     return exportById(S.chId);
   }
+  function confirmDownloadSaved(){
+    return new Promise(function(resolve){
+      const mask=document.createElement('div'); mask.className='mask';
+      const card=document.createElement('div'); card.className='modal-card';
+      card.innerHTML='<h3>文件保存下来了吗？</h3>'+
+        '<p class="hint">已触发下载；只有确认文件已存好，才允许这章以后被新定稿顶出稿箱。</p>'+
+        '<div class="btns">'+
+          '<button id="expSavedYes" class="pri">存好了</button>'+
+          '<button id="expSavedNo">没存上</button>'+
+        '</div>';
+      function done(ans){ mask.remove(); resolve(ans); }
+      card.querySelector('#expSavedYes').addEventListener('click',function(){ done(true); });
+      card.querySelector('#expSavedNo').addEventListener('click',function(){ done(false); });
+      mask.addEventListener('click',function(e){ if(e.target===mask) done(false); });
+      mask.appendChild(card); document.body.appendChild(mask);
+    });
+  }
   async function exportById(id){
     const c=S.chapters[id]; if(!c) return false;
     const b=S.books.filter(function(x){ return x.id===c.bookId; })[0];
@@ -1544,10 +1600,22 @@
     const content='#'+(c.title||'')+'\n\n'+indentText(body);
     const dest=await writeOrOfferDownload(b, name+'.txt', 'text/plain', content, {});
     if(!dest) return false;
+    if(dest==='download'){
+      const saved=await confirmDownloadSaved();
+      if(!saved) return false;
+    }
+    const prevExportedAt=c.exportedAt, prevSentAt=c.sentAt;
     const now=Date.now();
     c.exportedAt=now;
     if(dest==='workspace') c.sentAt=now;
-    try{ await sPut('chapters',c); }catch(e){}
+    const ok=await sPut('chapters',c);
+    if(!ok){
+      c.exportedAt=prevExportedAt;
+      c.sentAt=prevSentAt;
+      markStorageBad();
+      toast('保存导出记录失败');
+      return false;
+    }
     return true;
   }
   async function exportBox(b){
