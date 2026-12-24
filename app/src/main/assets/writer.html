@@ -1435,10 +1435,33 @@
     if(op==='aiLedger'){
       const lim = Number(p.limit)||50;
       const items = _memFallback.aiLedger.slice(-lim).reverse();
-      const totalCost = _memFallback.aiLedger.reduce(function(m,r){ return m+(Number(r.estCost)||0); },0);
       const ymd = todayYmdUtc8(Date.now());
-      const todayCost = _memFallback.aiLedger.reduce(function(m,r){ return m + (r.at && todayYmdUtc8(r.at)===ymd ? (Number(r.estCost)||0) : 0); },0);
-      return Promise.resolve({ ok:true, items:items, totalCalls:_memFallback.aiLedger.length, okCalls:_memFallback.aiLedger.filter(function(x){return x.ok;}).length, todayCost:todayCost, totalCost:totalCost });
+      const ym = ymd.slice(0, 6);
+      let totalCost = 0, todayCost = 0, monthCost = 0, todayCalls = 0, monthCalls = 0, okCalls = 0;
+      const mMap = {};
+      _memFallback.aiLedger.forEach(function(r){
+        const c = Math.max(0, Number(r.estCost)||0);
+        totalCost += c;
+        if(r.ok) okCalls++;
+        if(r.at){
+          const rYmd = todayYmdUtc8(r.at);
+          if(rYmd===ymd){ todayCost += c; todayCalls++; }
+          if(ym && rYmd.slice(0,6)===ym){ monthCost += c; monthCalls++; }
+        }
+        const mn = String(r.model||'').trim() || '(未指定)';
+        if(!mMap[mn]) mMap[mn] = { model:mn, cost:0, calls:0, okCalls:0, estInTok:0, estOutTok:0 };
+        mMap[mn].cost += c;
+        mMap[mn].calls += 1;
+        if(r.ok) mMap[mn].okCalls += 1;
+        mMap[mn].estInTok += Math.max(0, Number(r.estInTok)||0);
+        mMap[mn].estOutTok += Math.max(0, Number(r.estOutTok)||0);
+      });
+      const byModel = Object.keys(mMap).map(function(k){ return mMap[k]; }).sort(function(a,b){ return b.cost - a.cost || b.calls - a.calls; });
+      return Promise.resolve({
+        ok:true, items:items, totalCalls:_memFallback.aiLedger.length, okCalls:okCalls,
+        todayCalls:todayCalls, monthCalls:monthCalls, todayYmd:ymd, monthYm:ym,
+        todayCost:todayCost, monthCost:monthCost, totalCost:totalCost, byModel:byModel
+      });
     }
     if(op==='aiListHistory'){
       return Promise.resolve({ ok:true, items:_memFallback.aiHistory.slice() });
@@ -4869,6 +4892,7 @@
 
     const keyLabel = aiCfg.hasKey ? ('已配置 ····' + (aiCfg.tail4 || '****')) : '未配置';
     const todayCost = Number(led && led.todayCost || 0).toFixed(4);
+    const monthCost = Number(led && led.monthCost || 0).toFixed(4);
     const totalCost = Number(led && led.totalCost || 0).toFixed(4);
     const autoBakOn = !(S.cfg && S.cfg.autoBackup === false);
     const wsText = X.wsConnected ? ('已连接' + (X.wsLabel ? '（' + X.wsLabel + '）' : '')) : '未连接';
@@ -4925,7 +4949,7 @@
             '<label style="width:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><input type="radio" name="setSumMode" value="every">4 · 每'+
               '<input id="setSumEveryX" type="text" inputmode="numeric" pattern="[0-9]*" style="width:52px;text-align:center">章生成一次（已有摘要跳过）</label>'+
           '</div></div>'+
-        '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+        '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 本月 ¥'+monthCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span><button id="setAiCostDash" type="button">花费看板</button></div>'+
         '<div class="set-row"><label>每日花费上限</label>'+
           '<span style="font-size:12px;color:var(--sub)">¥</span>'+
           '<input id="setDailyBudget" type="number" min="0" step="0.1" placeholder="不限" style="width:78px">'+
@@ -4995,7 +5019,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.17（20017）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.18（20018）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5273,6 +5297,10 @@
       }
     });
 
+    const costDashBtn = setBodyEl.querySelector('#setAiCostDash');
+    if(costDashBtn){
+      costDashBtn.addEventListener('click', function(){ openCostDashboardModal(); });
+    }
     setBodyEl.querySelector('#setAiSave').addEventListener('click', async function(){
       const kv = aiKeyIn.value.trim();
       const modelVal = aiModelIn.value.trim();
@@ -5749,6 +5777,98 @@
     const today = todayYmdUtc8(Date.now());
     return !!(S.cfg && S.cfg.aiPausedYmd === today);
   }
+  function dailyBudgetLimit(){
+    return (S.cfg && S.cfg.dailyBudget!=null) ? Math.max(0, Number(S.cfg.dailyBudget)||0) : 0;
+  }
+  // B11：成本看板（今日 / 本月 / 累计、按模型分摊、最近明细）
+  async function openCostDashboardModal(){
+    if(document.querySelector('#costDashMask')) return;
+    let led = null;
+    try{ led = await bridgeCall('aiLedger', { limit: 100 }); }catch(e){}
+    if(!led || !led.ok) return toast('读取成本账本失败');
+
+    const todayCost = Number(led.todayCost || 0);
+    const monthCost = Number(led.monthCost || 0);
+    const totalCost = Number(led.totalCost || 0);
+    const byModel = Array.isArray(led.byModel) ? led.byModel : [];
+    const items = Array.isArray(led.items) ? led.items : [];
+    const lim = dailyBudgetLimit();
+    const budgetHtml = lim > 0
+      ? ('每日预算 ¥' + lim.toFixed(2) + '（今日已用 ' + Math.min(999, Math.round(todayCost / lim * 100)) + '%）')
+      : '每日预算：不限';
+
+    const modelHtml = byModel.length
+      ? byModel.map(function(m){
+          const mc = Number(m.cost || 0);
+          const pct = totalCost > 0 ? Math.max(0, Math.min(100, Math.round(mc / totalCost * 100))) : 0;
+          return '<div style="padding:8px 0;border-bottom:1px solid var(--bd);font-size:13px">'+
+            '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center">'+
+              '<b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(m.model||'(未指定)')+'</b>'+
+              '<span style="color:var(--fg);font-variant-numeric:tabular-nums">¥'+mc.toFixed(4)+'（'+pct+'%）</span>'+
+            '</div>'+
+            '<div style="margin-top:4px;height:4px;background:var(--bd);border-radius:2px;overflow:hidden"><div style="height:100%;width:'+pct+'%;background:var(--accent)"></div></div>'+
+            '<div style="margin-top:4px;font-size:12px;color:var(--sub)">调用 '+(m.calls||0)+' 次（成功 '+(m.okCalls||0)+'） · 估算输入 '+(m.estInTok||0)+' / 输出 '+(m.estOutTok||0)+' tok</div>'+
+          '</div>';
+        }).join('')
+      : '<div style="font-size:13px;color:var(--sub);padding:8px 0">暂无按模型花费记录</div>';
+
+    const itemsHtml = items.length
+      ? items.map(function(it){
+          const atStr = it.at ? fmtTime(it.at) : '-';
+          const okBadge = it.ok
+            ? '<span style="color:var(--ok)">成功</span>'
+            : ('<span style="color:var(--danger)">' + esc(it.errKind || '失败') + '</span>');
+          return '<div style="padding:7px 0;border-bottom:1px dashed var(--bd);font-size:12.5px;display:flex;justify-content:space-between;gap:8px;align-items:center">'+
+            '<div style="min-width:0;flex:1">'+
+              '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(atStr)+' · <b>'+esc(it.model||'-')+'</b> · '+okBadge+'</div>'+
+              '<div style="color:var(--sub);font-size:11.5px">输入 '+(it.estInTok||0)+' tok / 输出 '+(it.estOutTok||0)+' tok</div>'+
+            '</div>'+
+            '<div style="font-variant-numeric:tabular-nums;font-weight:600">¥'+Number(it.estCost||0).toFixed(5)+'</div>'+
+          '</div>';
+        }).join('')
+      : '<div style="font-size:13px;color:var(--sub);padding:8px 0">最近暂无 AI 调用明细</div>';
+
+    const mask = document.createElement('div');
+    mask.className = 'mask';
+    mask.id = 'costDashMask';
+    mask.style.alignItems = 'center';
+    mask.style.padding = '16px';
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    card.style.maxWidth = '520px';
+    card.style.maxHeight = '86vh';
+    card.style.display = 'flex';
+    card.style.flexDirection = 'column';
+    card.innerHTML =
+      '<h3>AI 花费看板</h3>'+
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">'+
+        '<div style="border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--bg)">'+
+          '<div style="font-size:11.5px;color:var(--sub)">今日（'+(led.todayCalls||0)+' 次）</div>'+
+          '<div style="font-size:16px;font-weight:700;margin-top:2px">¥'+todayCost.toFixed(4)+'</div>'+
+        '</div>'+
+        '<div style="border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--bg)">'+
+          '<div style="font-size:11.5px;color:var(--sub)">本月（'+(led.monthCalls||0)+' 次）</div>'+
+          '<div style="font-size:16px;font-weight:700;margin-top:2px">¥'+monthCost.toFixed(4)+'</div>'+
+        '</div>'+
+        '<div style="border:1px solid var(--bd);border-radius:10px;padding:8px;background:var(--bg)">'+
+          '<div style="font-size:11.5px;color:var(--sub)">累计（'+(led.totalCalls||0)+' 次）</div>'+
+          '<div style="font-size:16px;font-weight:700;margin-top:2px">¥'+totalCost.toFixed(4)+'</div>'+
+        '</div>'+
+      '</div>'+
+      '<div style="font-size:12px;color:var(--sub);margin-bottom:10px">'+esc(budgetHtml)+' · 成功率 '+(led.totalCalls?Math.round((led.okCalls||0)*100/led.totalCalls):100)+'%</div>'+
+      '<div style="overflow-y:auto;flex:1 1 auto;padding-right:4px">'+
+        '<div style="font-size:13px;font-weight:600;margin:6px 0 4px">按模型分摊</div>'+
+        '<div id="costDashModels">'+modelHtml+'</div>'+
+        '<div style="font-size:13px;font-weight:600;margin:12px 0 4px">最近调用明细（最多 100 条）</div>'+
+        '<div id="costDashItems">'+itemsHtml+'</div>'+
+      '</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="pri" id="costDashClose" type="button">关闭</button></div>';
+    mask.appendChild(card);
+    mask.addEventListener('click', function(e){ if(e.target===mask) mask.remove(); });
+    card.querySelector('#costDashClose').addEventListener('click', function(){ mask.remove(); });
+    document.body.appendChild(mask);
+  }
+
   function openBudgetAlertModal(todayCost, limit){
     return new Promise(function(resolve){
       const mask = document.createElement('div'); mask.className='mask'; mask.id='budgetAlertMask';
@@ -9938,7 +10058,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.17', versionCode:20017 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.18', versionCode:20018 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;

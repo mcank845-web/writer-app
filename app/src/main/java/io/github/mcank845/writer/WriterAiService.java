@@ -24,8 +24,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -2293,16 +2295,21 @@ public final class WriterAiService {
         return out;
     }
 
-    /** 读回最近 N 条成本记账记录（倒序，最新在前；含今日/累计花费）。 */
+    /** B11：读回最近 N 条成本记账记录（倒序），并返回今日 / 本月 / 累计花费与按模型分摊统计。 */
     public JSONObject aiLedger(int limit) {
         int cap = Math.max(1, Math.min(200, limit));
         synchronized (aiLock) {
             JSONArray items = new JSONArray();
             int totalCalls = 0;
             int okCalls = 0;
+            int todayCalls = 0;
+            int monthCalls = 0;
             double totalCost = 0d;
             double todayCost = 0d;
+            double monthCost = 0d;
             String todayYmd = AtomicFileOps.utcPlus8Ymd(System.currentTimeMillis());
+            String todayYm = todayYmd.length() >= 6 ? todayYmd.substring(0, 6) : "";
+            Map<String, double[]> byModel = new LinkedHashMap<>();
             if (ledgerFile.exists() && ledgerFile.isFile()) {
                 try {
                     String raw = new String(AtomicFileOps.readAllBytes(ledgerFile), StandardCharsets.UTF_8);
@@ -2314,11 +2321,34 @@ public final class WriterAiService {
                         try {
                             JSONObject row = new JSONObject(t);
                             totalCalls++;
-                            if (row.optBoolean("ok", false)) okCalls++;
-                            double c = row.optDouble("estCost", 0d);
+                            boolean isOk = row.optBoolean("ok", false);
+                            if (isOk) okCalls++;
+                            double c = Math.max(0d, row.optDouble("estCost", 0d));
                             totalCost += c;
                             long at = row.optLong("at", 0L);
-                            if (at > 0 && todayYmd.equals(AtomicFileOps.utcPlus8Ymd(at))) todayCost += c;
+                            if (at > 0) {
+                                String rowYmd = AtomicFileOps.utcPlus8Ymd(at);
+                                if (todayYmd.equals(rowYmd)) {
+                                    todayCost += c;
+                                    todayCalls++;
+                                }
+                                if (!todayYm.isEmpty() && rowYmd.startsWith(todayYm)) {
+                                    monthCost += c;
+                                    monthCalls++;
+                                }
+                            }
+                            String model = row.optString("model", "").trim();
+                            if (model.isEmpty()) model = "(未指定)";
+                            double[] acc = byModel.get(model);
+                            if (acc == null) {
+                                acc = new double[5];
+                                byModel.put(model, acc);
+                            }
+                            acc[0] += c;
+                            acc[1] += 1d;
+                            if (isOk) acc[2] += 1d;
+                            acc[3] += Math.max(0d, row.optDouble("estInTok", 0d));
+                            acc[4] += Math.max(0d, row.optDouble("estOutTok", 0d));
                             parsed.add(row);
                         } catch (Exception ignored) {
                         }
@@ -2329,14 +2359,44 @@ public final class WriterAiService {
                     AtomicFileOps.writeCrashLog(logRootDir, e);
                 }
             }
+            JSONArray byModelArr = new JSONArray();
+            List<Map.Entry<String, double[]>> modelList = new ArrayList<>(byModel.entrySet());
+            Collections.sort(modelList, new Comparator<Map.Entry<String, double[]>>() {
+                @Override
+                public int compare(Map.Entry<String, double[]> a, Map.Entry<String, double[]> b) {
+                    int cmp = Double.compare(b.getValue()[0], a.getValue()[0]);
+                    if (cmp != 0) return cmp;
+                    return Double.compare(b.getValue()[1], a.getValue()[1]);
+                }
+            });
+            for (Map.Entry<String, double[]> en : modelList) {
+                try {
+                    double[] acc = en.getValue();
+                    JSONObject m = new JSONObject();
+                    m.put("model", en.getKey());
+                    m.put("cost", Math.round(acc[0] * 1_000_000.0d) / 1_000_000.0d);
+                    m.put("calls", (int) Math.round(acc[1]));
+                    m.put("okCalls", (int) Math.round(acc[2]));
+                    m.put("estInTok", Math.round(acc[3]));
+                    m.put("estOutTok", Math.round(acc[4]));
+                    byModelArr.put(m);
+                } catch (JSONException ignored) {
+                }
+            }
             JSONObject out = new JSONObject();
             try {
                 out.put("ok", true);
                 out.put("items", items);
                 out.put("totalCalls", totalCalls);
                 out.put("okCalls", okCalls);
+                out.put("todayCalls", todayCalls);
+                out.put("monthCalls", monthCalls);
+                out.put("todayYmd", todayYmd);
+                out.put("monthYm", todayYm);
                 out.put("todayCost", Math.round(todayCost * 1_000_000.0d) / 1_000_000.0d);
+                out.put("monthCost", Math.round(monthCost * 1_000_000.0d) / 1_000_000.0d);
                 out.put("totalCost", Math.round(totalCost * 1_000_000.0d) / 1_000_000.0d);
+                out.put("byModel", byModelArr);
             } catch (JSONException ignored) {
             }
             return out;
