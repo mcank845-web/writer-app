@@ -81,6 +81,7 @@ public final class MainActivity extends Activity {
     private JSONObject pendingDownloadPayload;
     private long lastBackPressMs = 0L;
     private String lastCrashSummary;
+    private volatile int currentOrientation = Configuration.ORIENTATION_UNDEFINED;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -95,6 +96,7 @@ public final class MainActivity extends Activity {
         });
 
         lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
+        currentOrientation = getResources().getConfiguration().orientation;
         store = new WriterFileStore(dataRoot);
         aiService = new WriterAiService(getFilesDir(), dataRoot);
 
@@ -213,27 +215,49 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean isLandscapeNow(View v) {
+        int ori = currentOrientation;
+        if (ori == Configuration.ORIENTATION_LANDSCAPE) return true;
+        if (ori == Configuration.ORIENTATION_PORTRAIT) return false;
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private void refreshLayoutAndInsets() {
+        View decor = getWindow().getDecorView();
+        decor.requestApplyInsets();
+        if (webView != null) {
+            webView.requestLayout();
+            webView.evaluateJavascript("window.__writerOnNativeResize && window.__writerOnNativeResize()", null);
+        }
+    }
+
     private void applySystemAndImeInsets(View root) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                boolean landscape = getResources().getConfiguration().orientation
-                        == Configuration.ORIENTATION_LANDSCAPE;
-                Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                boolean landscape = isLandscapeNow(v);
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
                 Insets ime = insets.getInsets(WindowInsets.Type.ime());
-                int bottom = Math.max(sys.bottom, ime.bottom);
+                int bottom = Math.max(bars.bottom, ime.bottom);
                 if (landscape) {
                     // 横屏不给 WebView 容器扣左右 cutout/nav padding，让 WebView 铺满全屏宽；
                     // 仅将 top/bottom 扣掉，其余单侧刘海安全区透传给 CSS env(safe-area-inset-left/right)
-                    v.setPadding(0, sys.top, 0, bottom);
-                    return insets.inset(0, sys.top, 0, bottom);
+                    int top = bars.top;
+                    v.setPadding(0, top, 0, bottom);
+                    return insets.inset(0, top, 0, bottom);
                 }
-                v.setPadding(sys.left, sys.top, sys.right, bottom);
-                return WindowInsets.CONSUMED;
+                // 竖屏：root 消化四周安全区，并明确通过 insets.inset(...) 将子视图 insets 归零，
+                // 避免 return CONSUMED 导致横转竖后 WebView 残留旧的 env(safe-area-inset-right)
+                int left = Math.max(bars.left, cut.left);
+                int top = Math.max(bars.top, cut.top);
+                int right = Math.max(bars.right, cut.right);
+                int pBottom = Math.max(bottom, cut.bottom);
+                v.setPadding(left, top, right, pBottom);
+                return insets.inset(left, top, right, pBottom);
             });
         } else {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                boolean landscape = getResources().getConfiguration().orientation
-                        == Configuration.ORIENTATION_LANDSCAPE;
+                boolean landscape = isLandscapeNow(v);
                 int top = insets.getSystemWindowInsetTop();
                 int bottom = insets.getSystemWindowInsetBottom();
                 if (landscape) {
@@ -251,7 +275,7 @@ public final class MainActivity extends Activity {
                         insets.getSystemWindowInsetRight(),
                         bottom
                 );
-                return insets.consumeSystemWindowInsets();
+                return insets.replaceSystemWindowInsets(0, 0, 0, 0);
             });
         }
     }
@@ -259,12 +283,13 @@ public final class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (newConfig != null && newConfig.orientation != Configuration.ORIENTATION_UNDEFINED) {
+            currentOrientation = newConfig.orientation;
+        }
         if (webView != null) {
-            webView.post(() -> {
-                View decor = getWindow().getDecorView();
-                decor.requestApplyInsets();
-                if (webView != null) webView.requestLayout();
-            });
+            webView.post(this::refreshLayoutAndInsets);
+            webView.postDelayed(this::refreshLayoutAndInsets, 100);
+            webView.postDelayed(this::refreshLayoutAndInsets, 280);
         }
     }
 

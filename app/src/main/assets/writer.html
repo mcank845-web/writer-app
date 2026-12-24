@@ -16,9 +16,9 @@
     --ff:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  html,body{width:100%;height:100%;overflow:hidden}
+  html,body{width:100%;max-width:100%;height:100%;overflow:hidden}
   body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--ff);
-    height:var(--app-h,100%);overflow:hidden;-webkit-text-size-adjust:100%;display:flex;flex-direction:column}
+    height:var(--app-h,100%);overflow:hidden;overflow-x:hidden;-webkit-text-size-adjust:100%;display:flex;flex-direction:column}
   @supports (height: 100dvh){
     body{height:var(--app-h,100dvh)}
   }
@@ -4355,7 +4355,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.13（10413）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.14（10414）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5049,7 +5049,7 @@
     if(aiState.jumpTimer){ clearTimeout(aiState.jumpTimer); aiState.jumpTimer = 0; }
     aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;   // P2-2：收起后高亮缓存作废
     if(aiDrawerEl){ aiDrawerEl.classList.remove('on'); aiDrawerEl.innerHTML = ''; }
-    applySiftDock();   // F4：先撤掉分栏（正文宽度复原），再清底部 padding
+    applySiftDockNow();   // F4/G2：同步撤掉分栏（正文宽度复原），再清底部 padding
     mirrorSetPadBottom(0);
     mirrorSchedule();
   }
@@ -5218,8 +5218,8 @@
 
   function renderAiDrawer(){
     if(!aiDrawerEl) return;
-    // F4：先把分栏状态对齐（横屏宽版才分栏），再挂 .on，避免用旧的宽度量抽屉
-    applySiftDock();
+    // F4/G2：先同步把分栏状态对齐（横屏宽版才分栏），再挂 .on，避免旧宽度量抽屉或二次重算
+    applySiftDockNow();
     if(!aiState.open){ aiDrawerEl.classList.remove('on'); return; }
     aiDrawerEl.classList.add('on');
 
@@ -5870,20 +5870,22 @@
     const w=barWidth();
     return w>0 && w<BAR_COMPACT_MAX;
   }
+  function applyBarCompactNow(){
+    try{
+      if(_barRaf){ if(typeof cancelAnimationFrame==='function') cancelAnimationFrame(_barRaf); else clearTimeout(_barRaf); _barRaf=0; }
+      const on=isBarCompact();
+      if(document.body) document.body.classList.toggle('bar-compact', on);
+      if(_barApplied===null || _barApplied!==on){
+        _barApplied=on;
+        if(typeof mirrorSchedule==='function') mirrorSchedule();
+      }
+    }catch(e){}
+  }
   function applyBarCompact(){
     if(_barRaf) return;
     const run=function(){
       _barRaf=0;
-      try{
-        const on=isBarCompact();
-        if(document.body) document.body.classList.toggle('bar-compact', on);
-        if(_barApplied===null || _barApplied!==on){
-          _barApplied=on;
-          // 顶栏高度不变（只是少了两个按钮，行高由其余按钮撑着），正文区不用重排；
-          // 但收起/展开那一瞬间滚动手感会变，顺手让虚拟渲染按新宽度对齐一次。
-          if(typeof mirrorSchedule==='function') mirrorSchedule();
-        }
-      }catch(e){}
+      applyBarCompactNow();
     };
     if(typeof requestAnimationFrame==='function') _barRaf=requestAnimationFrame(run);
     else _barRaf=setTimeout(run,16);
@@ -5925,24 +5927,28 @@
     const h=window.innerHeight||document.documentElement.clientHeight||0;
     return w>=SIFT_DOCK_MIN_W && w>h;
   }
+  function applySiftDockNow(){
+    try{
+      if(_siftRaf){ if(typeof cancelAnimationFrame==='function') cancelAnimationFrame(_siftRaf); else clearTimeout(_siftRaf); _siftRaf=0; }
+      const want=!!(aiState && aiState.open) && siftDockable();
+      if(_siftDocked===want) return;         // 幂等：状态没变就不动 DOM、不重算
+      _siftDocked=want;
+      const v=$('#v-edit');
+      if(v) v.classList.toggle('sift-dock', want);
+      if(want){
+        mirrorSetPadBottom(0);               // 分栏不遮底部，跳过 46vh 让位
+      }else if(aiState && aiState.open){
+        // 横转竖 / 宽转窄：抽屉又变回底部抽屉，补回底部让位
+        mirrorSetPadBottom(((aiDrawerEl && (aiDrawerEl.offsetHeight || 220)) || 220) + 24);
+      }
+      mirrorSchedule();                      // 宽度变了一次 → 恰好一次全量重算
+    }catch(e){}
+  }
   function applySiftDock(){
     if(_siftRaf) return;
     const run=function(){
       _siftRaf=0;
-      try{
-        const want=!!(aiState && aiState.open) && siftDockable();
-        if(_siftDocked===want) return;         // 幂等：状态没变就不动 DOM、不重算
-        _siftDocked=want;
-        const v=$('#v-edit');
-        if(v) v.classList.toggle('sift-dock', want);
-        if(want){
-          mirrorSetPadBottom(0);               // 分栏不遮底部，跳过 46vh 让位
-        }else if(aiState && aiState.open){
-          // 横转竖 / 宽转窄：抽屉又变回底部抽屉，补回底部让位
-          mirrorSetPadBottom(((aiDrawerEl && (aiDrawerEl.offsetHeight || 220)) || 220) + 24);
-        }
-        mirrorSchedule();                      // 宽度变了一次 → 恰好一次全量重算
-      }catch(e){}
+      applySiftDockNow();
     };
     if(typeof requestAnimationFrame==='function') _siftRaf=requestAnimationFrame(run);
     else _siftRaf=setTimeout(run,16);
@@ -6170,7 +6176,7 @@
       }
     }catch(e){}
   }
-  let _vvBaselineH = 0;
+  let _vvBaselineH = 0, _vvLastW = 0;
   function clearRootCssVar(name){
     try{
       const st = document.documentElement && document.documentElement.style;
@@ -6182,8 +6188,13 @@
   function syncAppViewportHeight(){
     try{
       const vv = window.visualViewport;
+      const iw = window.innerWidth || document.documentElement.clientWidth || 0;
       const ih = window.innerHeight || 0;
       const vvh = vv && vv.height ? vv.height : ih;
+      if(iw > 0 && _vvLastW > 0 && Math.abs(iw - _vvLastW) > 40){
+        _vvBaselineH = 0;
+      }
+      if(iw > 0) _vvLastW = iw;
       if(!_vvBaselineH || vvh > _vvBaselineH) _vvBaselineH = Math.max(ih, vvh);
       const drawerOn = !!(aiDrawerEl && aiDrawerEl.classList && aiDrawerEl.classList.contains('on'));
       if(vv && vvh > 0 && (vvh < ih - 20 || (ih > 0 && vvh < _vvBaselineH - 80))){
@@ -6195,6 +6206,18 @@
       }
     }catch(e){}
   }
+  window.__writerOnNativeResize = function(){
+    try{
+      _vvBaselineH = 0;
+      syncAppViewportHeight();
+      applyCfg();
+      applyBarCompactNow();
+      applySiftDockNow();
+      clampEditorScroll();
+      mirrorReset();
+      mirrorRenderNow();
+    }catch(e){}
+  };
   function clampEditorScroll(){
     try{
       if(!ed) return;
