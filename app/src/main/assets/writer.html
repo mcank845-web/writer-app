@@ -1495,7 +1495,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5 };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5, rcSkipWarn:false };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -3227,6 +3227,7 @@
       { label:'导出整本 JSON', fn:function(){ exportBookJSON(b); }},
       { label:'导出这本书的设定与伏笔', fn:function(){ exportBookMemory(b); }},
       { label:'AI 检查设定冲突', fn:function(){ openBookConflictCheck(b); }},
+      { label:'自选范围压缩（AI）', fn:function(){ openRangeCompressModal(b.id); }},
       { label:'AI 悬浮窗（按书隔离）', fn:function(){ openAiFloatWin(b.id); }},
       { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
       { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
@@ -4680,6 +4681,7 @@
               '<input id="setSumEveryX" type="text" inputmode="numeric" pattern="[0-9]*" style="width:52px;text-align:center">章生成一次（已有摘要跳过）</label>'+
           '</div></div>'+
         '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+        '<div class="set-row"><label>范围压缩提醒</label><span id="setRcWarnState" style="flex:1;color:var(--sub);font-size:12.5px">'+(S.cfg&&S.cfg.rcSkipWarn?'已设不再提示':'正常提醒')+'</span><button id="setRestoreRcWarn" type="button">恢复提醒</button></div>'+
         '<div class="set-row" style="gap:8px">'+
           '<button id="setAiSave" class="pri" style="flex:1">保存 AI 设置</button>'+
           '<button id="setAiTest" style="flex:1">测试连接</button>'+
@@ -4737,7 +4739,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.8（20008）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.9（20009）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4815,6 +4817,17 @@
     bindStrictPositiveIntInput(sumLagIn, 'summaryLagX');
     bindStrictPositiveIntInput(sumEveryIn, 'summaryEveryX');
     syncSumXVisibility();
+    const btnRestoreRcWarn = setBodyEl.querySelector('#setRestoreRcWarn');
+    const rcWarnStateEl = setBodyEl.querySelector('#setRcWarnState');
+    if(btnRestoreRcWarn){
+      btnRestoreRcWarn.addEventListener('click', function(){
+        if(!S.cfg) S.cfg={};
+        S.cfg.rcSkipWarn = false;
+        saveCfg();
+        if(rcWarnStateEl) rcWarnStateEl.textContent = '正常提醒';
+        toast('已恢复范围压缩超限提醒');
+      });
+    }
     const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
     const aiTestRow = setBodyEl.querySelector('#setAiTestRow');
     const aiTestMsg = setBodyEl.querySelector('#setAiTestMsg');
@@ -6639,6 +6652,7 @@
       { label:'AI 检查设定冲突', fn:function(){ openAiConflictCheck(); }},
       { label:'章节摘要', fn:function(){ openChapterSummaryModal(c.id); }},
       { label:'AI 抽取设定', fn:function(){ openAiExtractItems(c.id); }},
+      { label:'自选范围压缩（AI）', fn:function(){ openRangeCompressModal(c.bookId); }},
       { label:'AI 悬浮窗（按书隔离）', fn:function(){ openAiFloatWin(c.bookId); }},
       { label:'伏笔', fn:function(){ openThreadDrawer(); }},
       { label:'记一条设定（记下光标这句）', fn:function(){
@@ -7414,6 +7428,171 @@
     }catch(e){
       devLog('AUTO_SUM', 'batch-err ' + String((e&&e.message)||e).slice(0,80), 'W');
     }
+  }
+
+  // ---------------- v2.0.9 B2：自选范围压缩（半自动：章号区间 + 事件组合，默认不限，超限只提醒） ----------------
+  function openRangeCompressWarnModal(msg, onContinue){
+    const mask = document.createElement('div'); mask.className='mask'; mask.id='rcWarnMask';
+    mask.style.cssText='align-items:center;justify-content:center;padding:16px';
+    const card = document.createElement('div'); card.className='modal-card'; card.style.maxWidth='420px'; card.style.width='100%';
+    card.innerHTML =
+      '<h3>范围较大提醒</h3>'+
+      '<p style="line-height:1.6">'+esc(msg)+'</p>'+
+      '<label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);margin:6px 0 12px">'+
+        '<input type="checkbox" id="rcNoWarnChk">不再提示（可在「设置 → AI」里恢复提醒）'+
+      '</label>'+
+      '<div class="btns" style="flex-direction:row">'+
+        '<button id="rcWarnCancel">先调整</button>'+
+        '<button id="rcWarnGo" class="pri">继续压缩</button>'+
+      '</div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#rcWarnCancel').addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#rcWarnGo').addEventListener('click', function(){
+      const noWarn = !!card.querySelector('#rcNoWarnChk').checked;
+      if(noWarn){
+        if(!S.cfg) S.cfg={};
+        S.cfg.rcSkipWarn = true;
+        saveCfg();
+      }
+      mask.remove();
+      if(typeof onContinue==='function') onContinue();
+    });
+  }
+
+  async function openRangeCompressModal(bookId){
+    const bid = bookId || S.bookId;
+    const b = S.books.filter(function(x){ return x && x.id===bid; })[0];
+    if(!b){ toast('先打开一本书'); return; }
+    await ensureAllBookShards(bid);
+    if(!mem.loaded){ try{ await memLoad(); }catch(e){} }
+    const chs = chaptersOf(bid).slice().sort(function(a,c){ return (Number(a.seq)||0) - (Number(c.seq)||0); });
+    if(!chs.length){ toast('这本书还没有章节'); return; }
+    const minSeq = Number(chs[0].seq)||1;
+    const maxSeq = Number(chs[chs.length-1].seq)||chs.length;
+    const threads = memThreadsOf(bid);
+
+    const mask = document.createElement('div'); mask.className='mask'; mask.id='rcModal';
+    mask.style.cssText='align-items:center;justify-content:center;padding:14px';
+    const card = document.createElement('div'); card.className='modal-card';
+    card.style.cssText='max-width:520px;width:100%;max-height:88vh;overflow:auto';
+    const thHtml = threads.length
+      ? threads.slice(0, 30).map(function(th, idx){
+          return '<label style="display:flex;align-items:flex-start;gap:6px;font-size:12.5px;line-height:1.45">'+
+            '<input type="checkbox" class="rc-th-ck" data-i="'+idx+'">'+
+            '<span>[第'+(th.ch||'?')+'章] '+esc(String(th.text||'').slice(0,40))+'</span></label>';
+        }).join('')
+      : '<div style="font-size:12px;color:var(--sub)">本书暂无已记伏笔，可直接在下方手填事件关键词。</div>';
+    card.innerHTML =
+      '<h3>自选范围压缩 · 《'+esc(b.title||'未命名')+'》</h3>'+
+      '<p class="hint" style="margin:0 0 8px">选定章号区间与事件组合后点「开始压缩」（默认不设上限；正文与设定库均不会被改写）。</p>'+
+      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:13px">'+
+        '<span>从第</span><input id="rcFromSeq" type="number" min="1" value="'+minSeq+'" style="width:68px;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)">'+
+        '<span>章 到第</span><input id="rcToSeq" type="number" min="1" value="'+maxSeq+'" style="width:68px;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)">'+
+        '<span>章</span>'+
+      '</div>'+
+      '<div class="frow"><label>事件关键词（可手填，逗号或空格分隔）</label>'+
+        '<input id="rcKeywords" placeholder="例如：青玉佩, 宗门大比（留空=全范围总结）"></div>'+
+      '<div class="frow"><label>或勾选本书事件/伏笔（可与章号区间组合）</label>'+
+        '<div id="rcThreadList" style="max-height:110px;overflow:auto;padding:6px 8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);display:flex;flex-direction:column;gap:4px">'+thHtml+'</div>'+
+      '</div>'+
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0 8px;font-size:12px">'+
+        '<div><span style="color:var(--sub)">章数上限（默认不限）</span><input id="rcMaxChs" type="number" min="0" placeholder="不限" style="width:100%;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)"></div>'+
+        '<div><span style="color:var(--sub)">事件上限（默认不限）</span><input id="rcMaxEvents" type="number" min="0" placeholder="不限" style="width:100%;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)"></div>'+
+        '<div><span style="color:var(--sub)">压缩字数上限（写进提示词）</span><input id="rcMaxWords" type="number" min="0" placeholder="不限" style="width:100%;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)"></div>'+
+      '</div>'+
+      '<div class="btns" style="flex-direction:row;margin-bottom:8px">'+
+        '<button id="btnRcRun" class="pri">开始压缩</button>'+
+        '<button id="btnRcClose">关闭</button>'+
+      '</div>'+
+      '<div id="rcStat" style="font-size:12px;color:var(--sub);margin-bottom:4px"></div>'+
+      '<textarea id="rcOut" rows="5" readonly style="width:100%;font-size:13px;line-height:1.55;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)" placeholder="压缩结果将显示在这里…"></textarea>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnRcClose').addEventListener('click', function(){ mask.remove(); });
+
+    const btnRun = card.querySelector('#btnRcRun');
+    const statEl = card.querySelector('#rcStat');
+    const outEl = card.querySelector('#rcOut');
+
+    async function doCompress(pickedChs, fromS, toS, eventsText, maxWords){
+      btnRun.disabled = true;
+      statEl.textContent = '正在加载所选范围章节（' + pickedChs.length + ' 章）…';
+      outEl.value = '';
+      const payloadChs = [];
+      for(let i=0;i<pickedChs.length;i++){
+        const ch = pickedChs[i];
+        let body = (S.chId===ch.id && ed) ? (ed.value||'') : (ch.content||'');
+        if(!body && (hasNativeBridge() || window.__WRITER_BRIDGE__)){
+          try{
+            const lr = await bridgeCall('loadChapter', { chapterId:ch.id });
+            if(lr && lr.ok && lr.chapter && typeof lr.chapter.content==='string') body = lr.chapter.content;
+          }catch(e){}
+        }
+        payloadChs.push({ seq:Number(ch.seq)||0, title:ch.title||'未命名', text:body });
+      }
+      const reqId = 'rc_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+      let acc = '';
+      _aiStreamState[reqId] = { chunks:0, done:false, onChunk:function(_t, d){ acc += String(d||''); outEl.value = acc; } };
+      statEl.textContent = '正在调用 AI 压缩（' + payloadChs.length + ' 章' + (maxWords>0?(' · 压缩到 '+maxWords+' 字以内'):'') + '）…';
+      try{
+        const res = await bridgeCall('aiCompressRange', {
+          reqId:reqId, bookId:bid, fromSeq:fromS, toSeq:toS,
+          eventsText:eventsText, maxWords:maxWords, chapters:payloadChs, dev:devCheckPayload()
+        });
+        delete _aiStreamState[reqId];
+        if(res && res.ok){
+          outEl.value = res.compressed || acc || '';
+          statEl.textContent = '压缩完成（' + (outEl.value||'').length + ' 字；原章节未改动）。';
+          devLog('B2_COMPRESS', 'ok chs='+payloadChs.length+' maxWords='+maxWords+' outLen='+outEl.value.length, 'I');
+        }else{
+          statEl.textContent = '压缩失败：' + ((res&&res.error)||'offline');
+        }
+      }catch(e){
+        delete _aiStreamState[reqId];
+        statEl.textContent = '压缩异常：' + ((e&&e.message)||'offline');
+      }finally{
+        btnRun.disabled = false;
+      }
+    }
+
+    btnRun.addEventListener('click', function(){
+      const f0 = Math.max(1, parseInt(card.querySelector('#rcFromSeq').value, 10) || minSeq);
+      const t0 = Math.max(1, parseInt(card.querySelector('#rcToSeq').value, 10) || maxSeq);
+      const fromS = Math.min(f0, t0), toS = Math.max(f0, t0);
+      const maxChs = Math.max(0, parseInt(card.querySelector('#rcMaxChs').value, 10) || 0);
+      const maxEvents = Math.max(0, parseInt(card.querySelector('#rcMaxEvents').value, 10) || 0);
+      const maxWords = Math.max(0, parseInt(card.querySelector('#rcMaxWords').value, 10) || 0);
+      const kwRaw = String(card.querySelector('#rcKeywords').value || '').trim();
+      const kwArr = kwRaw ? kwRaw.split(/[,，、\s]+/).filter(Boolean) : [];
+      const checkedTh = Array.prototype.slice.call(card.querySelectorAll('.rc-th-ck:checked')).map(function(ck){
+        const th = threads[parseInt(ck.dataset.i, 10)];
+        return th ? String(th.text||'').trim() : '';
+      }).filter(Boolean);
+      const eventsCombined = kwArr.concat(checkedTh);
+
+      const picked = chs.filter(function(c){
+        const sq = Number(c.seq)||0;
+        return sq >= fromS && sq <= toS;
+      });
+      if(!picked.length){ toast('选定区间里没有章节'); return; }
+
+      const overCh = (maxChs > 0 && picked.length > maxChs);
+      const overEv = (maxEvents > 0 && eventsCombined.length > maxEvents);
+      if((overCh || overEv) && !(S.cfg && S.cfg.rcSkipWarn)){
+        const msg = '已选 ' + picked.length + ' 章、' + eventsCombined.length + ' 个事件，超出所设上限'
+          + (overCh ? ('（章数上限 '+maxChs+'）') : '')
+          + (overEv ? ('（事件上限 '+maxEvents+'）') : '')
+          + '。这么多章，AI 可能注意力涣散，质量参差不齐，是否继续？';
+        openRangeCompressWarnModal(msg, function(){
+          doCompress(picked, fromS, toS, eventsCombined.join('；'), maxWords);
+        });
+        return;
+      }
+      doCompress(picked, fromS, toS, eventsCombined.join('；'), maxWords);
+    });
   }
   function buildPrevSummariesForChapter(bookId, curSeq){
     if(!bookId) return [];
@@ -8992,7 +9171,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.8', versionCode:20008 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.9', versionCode:20009 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;

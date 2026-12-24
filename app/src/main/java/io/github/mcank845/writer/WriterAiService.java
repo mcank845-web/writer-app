@@ -1188,6 +1188,97 @@ public final class WriterAiService {
         }
     }
 
+    /** v2.0.9 B2：自选范围半自动压缩（支持章号区间 + 事件关键词/伏笔 + 可选压缩字数上限写入提示词）。 */
+    public JSONObject aiCompressRange(JSONObject payload, StreamCallback callback) {
+        long t0 = System.currentTimeMillis();
+        String reqId = payload != null ? payload.optString("reqId", "") : "";
+        int fromSeq = payload != null ? payload.optInt("fromSeq", 0) : 0;
+        int toSeq = payload != null ? payload.optInt("toSeq", 0) : 0;
+        int maxWords = payload != null ? Math.max(0, payload.optInt("maxWords", 0)) : 0;
+        String eventsText = payload != null ? payload.optString("eventsText", "").trim() : "";
+        JSONArray chsArr = payload != null ? payload.optJSONArray("chapters") : null;
+        AiCfg cfg = applyDevOverride(toAiCfg(readCfgObject(), null),
+                payload != null ? payload.optJSONObject("dev") : null);
+
+        StringBuilder sysSb = new StringBuilder();
+        sysSb.append("你是长篇小说剧情压缩助手。请严格依据用户给出的章节范围和指定事件/关键词，梳理脉络并合并压缩成一段清晰、连贯的剧情纪要。只写文本，不加多余客套，不改写或续写原文。");
+        if (maxWords > 0) {
+            sysSb.append("请务必把压缩结果控制在 ").append(maxWords).append(" 字以内。");
+        }
+        String sysPrompt = sysSb.toString();
+
+        StringBuilder userSb = new StringBuilder();
+        userSb.append("【选定章节范围】第 ").append(fromSeq).append(" 章 ～ 第 ").append(toSeq).append(" 章\n");
+        if (!eventsText.isEmpty()) {
+            userSb.append("【重点关注事件】").append(eventsText).append('\n');
+        }
+        if (maxWords > 0) {
+            userSb.append("【压缩字数要求】压缩到 ").append(maxWords).append(" 字以内\n");
+        }
+        userSb.append("【范围正文】\n");
+        int maxTotal = Math.max(2000, Math.min(24000, cfg.readChapterMaxChars * 2));
+        if (chsArr != null) {
+            for (int i = 0; i < chsArr.length(); i++) {
+                JSONObject ch = chsArr.optJSONObject(i);
+                if (ch == null) continue;
+                int seq = ch.optInt("seq", 0);
+                String title = ch.optString("title", "未命名");
+                String txt = ch.optString("text", "").trim();
+                int remain = maxTotal - userSb.length();
+                if (remain <= 120) {
+                    userSb.append("\n…(后续章节超长已截断)");
+                    break;
+                }
+                if (txt.length() > remain - 40) txt = txt.substring(0, remain - 40) + "…";
+                userSb.append("### 第").append(seq).append("章 ").append(title).append('\n').append(txt).append("\n\n");
+            }
+        }
+        String userPrompt = userSb.toString().trim();
+        int promptChars = sysPrompt.length() + userPrompt.length();
+
+        String key = readKey();
+        if (key.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger("range_compress", cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            JSONObject fail = buildFailureResult("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
+            try { fail.put("compressed", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+        if (cfg.baseUrl.isEmpty() || cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger("range_compress", cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            JSONObject fail = buildFailureResult("rejected", 400, "接口地址或模型名未配置", usage, false);
+            try { fail.put("compressed", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+        String replyText = "";
+        try {
+            replyText = providerFor(cfg).chatStream(
+                    cfg, key, sysPrompt, userPrompt, Math.min(cfg.maxTokens, 1500), false, callback, reqId);
+            String clean = replyText == null ? "" : replyText.trim();
+            JSONObject usage = buildAndAppendLedger(
+                    "range_compress", cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, true, null);
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("compressed", clean);
+            ok.put("promptHint", maxWords > 0 ? ("压缩到 " + maxWords + " 字以内") : "");
+            ok.put("usage", usage);
+            ok.put("error", JSONObject.NULL);
+            return ok;
+        } catch (ProviderException pe) {
+            writeLastFail(cfg.provider, pe.status, reqId, System.currentTimeMillis() - t0, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger("range_compress", cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            JSONObject fail = buildFailureResult(pe.errKind, pe.status, pe.getMessage(), usage, true);
+            try { fail.put("compressed", ""); } catch (JSONException ignored) {}
+            return fail;
+        } catch (Exception e) {
+            String msg = "请求异常（offline）";
+            writeLastFail(cfg.provider, 0, reqId, System.currentTimeMillis() - t0, "offline", msg, String.valueOf(e.getMessage()));
+            JSONObject usage = buildAndAppendLedger("range_compress", cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            JSONObject fail = buildFailureResult("offline", 0, msg, usage, true);
+            try { fail.put("compressed", ""); } catch (JSONException ignored) {}
+            return fail;
+        }
+    }
+
     /** v2.0.5 A3：AI 自动抽取设定候选（只返回候选 JSON，用户确认前绝不落库）。 */
     public JSONObject aiExtractItems(JSONObject payload, StreamCallback callback) {
         long t0 = System.currentTimeMillis();

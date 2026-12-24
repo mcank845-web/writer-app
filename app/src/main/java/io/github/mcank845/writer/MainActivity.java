@@ -966,7 +966,7 @@ public final class MainActivity extends Activity {
                 return;
             }
 
-            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op) || "aiSummarize".equals(op) || "aiExtractItems".equals(op)) {
+            if ("aiCheck".equals(op) || "aiCheckConflicts".equals(op) || "aiSummarize".equals(op) || "aiExtractItems".equals(op) || "aiCompressRange".equals(op)) {
                 aiNetExecutor.execute(() -> {
                     String aiReqId = String.valueOf(reqId);
                     try {
@@ -986,6 +986,8 @@ public final class MainActivity extends Activity {
                             res = aiService.aiSummarize(p, (id, delta) -> sendAiChunk(id, delta));
                         } else if ("aiExtractItems".equals(op)) {
                             res = aiService.aiExtractItems(p, (id, delta) -> sendAiChunk(id, delta));
+                        } else if ("aiCompressRange".equals(op)) {
+                            res = aiService.aiCompressRange(p, (id, delta) -> sendAiChunk(id, delta));
                         } else {
                             res = aiService.aiCheck(p, (id, delta) -> sendAiChunk(id, delta));
                         }
