@@ -1770,6 +1770,164 @@ public final class WriterFileStore {
         return res;
     }
 
+    /**
+     * B13：保存箱恢复演练。
+     * 按 chapterId 演练单章（传空时扫描全库所有快照章节）：
+     * 1) 解析元信息与增量/引用链还原完整正文；
+     * 2) 校验 SHA-256（v2 必有）；
+     * 3) 在隔离临时目录 _drill_tmp 完成一次章节 JSON 序列化写入+读回比对，随后清理临时区；
+     * 绝不修改任何真实章节正文、索引或既有快照。
+     */
+    public synchronized JSONObject snapRestoreDrill(String chapterId) {
+        long t0 = System.currentTimeMillis();
+        JSONObject out = new JSONObject();
+        JSONArray reportItems = new JSONArray();
+        List<String> targetChapters = new ArrayList<>();
+        String scope = chapterId == null ? "" : chapterId.trim();
+        if (!scope.isEmpty()) {
+            targetChapters.add(scope);
+        } else if (snapshotsDir != null && snapshotsDir.exists() && snapshotsDir.isDirectory()) {
+            File[] dirs = snapshotsDir.listFiles();
+            if (dirs != null) {
+                java.util.Arrays.sort(dirs, new Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+                for (File d : dirs) {
+                    if (d != null && d.isDirectory() && !"_drill_tmp".equals(d.getName())) {
+                        targetChapters.add(d.getName());
+                    }
+                }
+            }
+        }
+
+        int totalSnapshots = 0;
+        int passedCount = 0;
+        int failedCount = 0;
+        long totalBytes = 0L;
+        File drillTmpDir = new File(snapshotsDir, "_drill_tmp");
+        try {
+            AtomicFileOps.ensureDir(drillTmpDir);
+            for (String cid : targetChapters) {
+                File[] files = listSnapshotFiles(cid);
+                for (File f : files) {
+                    if (f == null || !f.isFile()) continue;
+                    totalSnapshots++;
+                    totalBytes += Math.max(0L, f.length());
+                    JSONObject item = new JSONObject();
+                    boolean pass = false;
+                    boolean shaMatch = false;
+                    boolean tempRoundtripOk = false;
+                    String reason = "";
+                    String chTitle = "";
+                    String kind = "unknown";
+                    long at = snapshotAtOf(f);
+                    int words = 0;
+                    try {
+                        JSONObject meta = readSnapshotFile(f, cid);
+                        if (meta == null) {
+                            reason = "快照元信息无法读取或 JSON 解析失败";
+                        } else {
+                            kind = meta.optString("kind", "");
+                            if (kind.isEmpty()) kind = "full";
+                            chTitle = meta.optString("title", "");
+                            at = meta.optLong("at", at);
+                            String resolved = resolveSnapshotContent(f, cid, new HashSet<String>(), 0);
+                            if (resolved == null) {
+                                reason = "增量链基准缺失或校验失败，无法还原";
+                            } else {
+                                words = countWords(resolved);
+                                String expectedSha = meta.optString("sha256", "");
+                                String actualSha = sha256Hex(resolved);
+                                shaMatch = expectedSha.isEmpty() || expectedSha.equals(actualSha);
+                                File tmpFile = new File(drillTmpDir, "drill_" + totalSnapshots + ".json");
+                                JSONObject simObj = new JSONObject();
+                                simObj.put("id", cid);
+                                simObj.put("title", chTitle);
+                                simObj.put("words", words);
+                                simObj.put("content", resolved);
+                                AtomicFileOps.atomicWriteUtf8(tmpFile, simObj.toString());
+                                if (tmpFile.isFile()) {
+                                    String backRaw = new String(AtomicFileOps.readAllBytes(tmpFile), StandardCharsets.UTF_8);
+                                    JSONObject backObj = new JSONObject(backRaw);
+                                    tempRoundtripOk = resolved.equals(backObj.optString("content", null));
+                                    AtomicFileOps.deleteWithBak(tmpFile);
+                                }
+                                if (shaMatch && tempRoundtripOk) {
+                                    pass = true;
+                                    reason = "还原与临时区回写校验通过";
+                                } else if (!shaMatch) {
+                                    reason = "SHA-256 校验不一致";
+                                } else {
+                                    reason = "临时区回写比对不一致";
+                                }
+                            }
+                        }
+                    } catch (Throwable ex) {
+                        reason = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                    }
+                    if (pass) passedCount++;
+                    else failedCount++;
+                    if (reportItems.length() < 80) {
+                        try {
+                            item.put("chapterId", cid);
+                            item.put("chapterTitle", chTitle);
+                            item.put("name", f.getName());
+                            item.put("at", at);
+                            item.put("kind", kind);
+                            item.put("words", words);
+                            item.put("pass", pass);
+                            item.put("shaMatch", shaMatch);
+                            item.put("tempRoundtripOk", tempRoundtripOk);
+                            item.put("reason", reason);
+                            reportItems.put(item);
+                        } catch (JSONException ignored) {
+                        }
+                    }
+                }
+            }
+            out.put("ok", true);
+            out.put("dryRun", true);
+            out.put("mutatedRealData", false);
+            out.put("scopedChapterId", scope);
+            out.put("chaptersChecked", targetChapters.size());
+            out.put("totalSnapshots", totalSnapshots);
+            out.put("passedCount", passedCount);
+            out.put("failedCount", failedCount);
+            out.put("totalBytes", totalBytes);
+            out.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - t0));
+            out.put("reportItems", reportItems);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("dryRun", true);
+                out.put("mutatedRealData", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (JSONException ignored) {
+            }
+        } finally {
+            try {
+                if (drillTmpDir.exists()) {
+                    File[] leftovers = drillTmpDir.listFiles();
+                    if (leftovers != null) {
+                        for (File lf : leftovers) {
+                            if (lf != null && lf.isFile()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                lf.delete();
+                            }
+                        }
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    drillTmpDir.delete();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
     /** 彻底删除某章时连带清掉它的快照目录。 */
     public synchronized void purgeSnapshotsForChapter(String chapterId) {
         if (readonly || chapterId == null || chapterId.isEmpty()) return;

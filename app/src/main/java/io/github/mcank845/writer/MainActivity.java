@@ -1224,6 +1224,11 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, dr.optBoolean("ok", false), dr);
                             break;
                         }
+                        case "snapshotDrill": {
+                            JSONObject res = store.snapRestoreDrill(p.optString("chapterId", ""));
+                            sendJsResult(reqId, res.optBoolean("ok", false), res);
+                            break;
+                        }
                         case "replaceLibrary": {
                             JSONObject res = store.replaceLibrary(
                                     p.getJSONArray("books"),

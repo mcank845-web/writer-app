@@ -1476,6 +1476,9 @@
     if(op==='imageStats'){
       return Promise.resolve({ ok:true, count:0, totalBytes:0, singleMaxBytes:8*1024*1024, totalMaxBytes:128*1024*1024, remainBytes:128*1024*1024 });
     }
+    if(op==='snapshotDrill'){
+      return Promise.resolve({ ok:true, dryRun:true, mutatedRealData:false, scopedChapterId:p.chapterId||'', chaptersChecked:0, totalSnapshots:0, passedCount:0, failedCount:0, totalBytes:0, elapsedMs:1, reportItems:[] });
+    }
     if(op==='readLogs'){
       return Promise.resolve({ ok:true, files:[] });
     }
@@ -2518,10 +2521,67 @@
     const acts=items.map(function(it){
       return { label:snapLabel(it), fn:function(){ snapshotMenu(it,c); } };
     });
+    acts.push({ label:'恢复演练（不改正文 · 逐份校验可恢复性）', fn:function(){ runSnapshotRestoreDrill(c.id, c.title||'未命名'); } });
     const kbTot = r.totalBytes ? Math.max(1, Math.round(r.totalBytes/1024)) : 0;
     const kbEq = r.fullEquivBytes ? Math.max(1, Math.round(r.fullEquivBytes/1024)) : 0;
     const sizeNote = (kbTot>0 && kbEq>kbTot) ? (' · 占 '+kbTot+'KB/全量'+kbEq+'KB') : '';
     sheet('保存箱 · 最近 '+items.length+'/10 份（仅历史快照，删快照不删章）'+sizeNote, acts);
+  }
+  // B13：保存箱恢复演练（只读解析+临时区写入回验，绝不修改任何真实章节）
+  async function runSnapshotRestoreDrill(chapterId, label){
+    if(!(hasNativeBridge()||window.__WRITER_BRIDGE__)) return toast('网页预览模式没有原生保存箱文件');
+    if(document.querySelector('#snapDrillMask')) return;
+    let r=null;
+    try{ r=await bridgeCall('snapshotDrill', { chapterId:chapterId||'' }); }catch(e){}
+    if(!r || !r.ok) return toast('恢复演练执行失败：'+((r&&r.msg)||'读取异常'));
+    const total=Number(r.totalSnapshots)||0;
+    const passed=Number(r.passedCount)||0;
+    const failed=Number(r.failedCount)||0;
+    const chs=Number(r.chaptersChecked)||0;
+    const ms=Number(r.elapsedMs)||0;
+    const rows=Array.isArray(r.reportItems)?r.reportItems:[];
+    const allOk=(failed===0);
+    const scopeText=label?('章节「'+label+'」'):'全库所有保存箱';
+    const bannerColor=total===0?'var(--sub)':(allOk?'var(--ok)':'var(--danger)');
+    const bannerText=total===0
+      ? '当前还没有可演练的历史快照（先在章内点「保存」留存一份即可演练）。'
+      : (allOk
+          ? ('演练全部通过：'+passed+'/'+total+' 份快照可完整还原（耗时 '+ms+' ms · 全程未改动任何正式稿）')
+          : ('发现异常：'+failed+'/'+total+' 份快照无法还原（通过 '+passed+' 份 · 未改动任何正式稿）'));
+
+    const rowsHtml=rows.length
+      ? rows.map(function(it){
+          const tag=(it.kind==='ref')?'[无改动引用]':(it.kind==='diff'?'[增量]':'[全量]');
+          const st=it.pass?'<span style="color:var(--ok)">通过</span>':'<span style="color:var(--danger)">失败</span>';
+          const titlePart=(!chapterId && it.chapterTitle)?('《'+esc(it.chapterTitle)+'》· '):'';
+          return '<div style="padding:7px 0;border-bottom:1px dashed var(--bd);font-size:12.5px">'+
+            '<div style="display:flex;justify-content:space-between;gap:8px">'+
+              '<span>'+titlePart+esc(fmtTime(it.at||0))+' · '+esc(tag)+' · '+(it.words||0)+' 字</span>'+st+
+            '</div>'+
+            '<div style="font-size:11.5px;color:var(--sub);margin-top:2px">'+esc(it.name||'')+' · '+esc(it.reason||'')+'</div>'+
+          '</div>';
+        }).join('')
+      : '<div style="font-size:13px;color:var(--sub);padding:8px 0">无快照记录</div>';
+
+    const mask=document.createElement('div');
+    mask.className='mask'; mask.id='snapDrillMask';
+    mask.style.alignItems='center'; mask.style.padding='16px';
+    const card=document.createElement('div');
+    card.className='modal-card';
+    card.style.maxWidth='520px';
+    card.style.maxHeight='86vh';
+    card.style.display='flex';
+    card.style.flexDirection='column';
+    card.innerHTML=
+      '<h3>保存箱恢复演练报告</h3>'+
+      '<div style="font-size:12.5px;color:var(--sub);margin-bottom:6px">演练范围：'+esc(scopeText)+'（检查 '+chs+' 章目录 · 共 '+Math.round((Number(r.totalBytes)||0)/1024)+' KB）</div>'+
+      '<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:'+bannerColor+';font-size:13px;font-weight:600;margin-bottom:10px">'+esc(bannerText)+'</div>'+
+      '<div style="overflow-y:auto;flex:1 1 auto;padding-right:4px">'+rowsHtml+'</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="pri" id="snapDrillClose" type="button">关闭报告</button></div>';
+    mask.appendChild(card);
+    mask.addEventListener('click',function(e){ if(e.target===mask) mask.remove(); });
+    card.querySelector('#snapDrillClose').addEventListener('click',function(){ mask.remove(); });
+    document.body.appendChild(mask);
   }
   function snapshotMenu(it,c){
     sheet(snapLabel(it)+' · 仅影响历史快照',[
@@ -5024,6 +5084,7 @@
         '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
         '<div class="set-row"><label>记忆回滚</label><span style="flex:1;color:var(--sub)">查看最近设定/伏笔/大类版本（不碰正文）</span><button id="setMemHistory" type="button">历史/回滚</button></div>'+
         '<div class="set-row"><label>插图空间</label><span id="setImgQuotaState" style="flex:1;color:var(--sub)">已用 '+imgUsedMb+' / '+imgMaxMb+' MB（'+imgCount+' 张 · 单张上限 '+imgOneMb+' MB）</span><button id="setImgQuotaRefresh" type="button">刷新</button></div>'+
+        '<div class="set-row"><label>恢复演练</label><span style="flex:1;color:var(--sub)">只读校验保存箱快照还原能力（不改正式稿）</span><button id="setSnapDrill" type="button">运行演练</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">本地调试服务（仅开发者版）</div><div class="set-card" id="setDbgCard">'+
@@ -5036,7 +5097,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.19（20019）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.20（20020）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5501,6 +5562,8 @@
         }catch(e){ toast('刷新插图统计失败'); }
       });
     }
+    const setSnapDrillBtn = setBodyEl.querySelector('#setSnapDrill');
+    if(setSnapDrillBtn) setSnapDrillBtn.addEventListener('click', function(){ runSnapshotRestoreDrill('', ''); });
   }
 
   function openAiSettings(){ openSettingsPage(); }
@@ -10091,7 +10154,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.19', versionCode:20019 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.20', versionCode:20020 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
