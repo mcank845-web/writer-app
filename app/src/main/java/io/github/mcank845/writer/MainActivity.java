@@ -3,6 +3,7 @@ package io.github.mcank845.writer;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
@@ -34,6 +35,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -813,6 +816,31 @@ public final class MainActivity extends Activity {
                             ));
                             break;
                         }
+                        case "aiListHistory": {
+                            sendJsResult(reqId, true, aiService.aiListHistory());
+                            break;
+                        }
+                        case "aiAddHistory": {
+                            sendJsResult(reqId, true, aiService.aiAddHistory(p));
+                            break;
+                        }
+                        case "readLogs": {
+                            sendJsResult(reqId, true, readAppLogs());
+                            break;
+                        }
+                        case "getAppIcon": {
+                            JSONObject out = new JSONObject();
+                            out.put("ok", true);
+                            out.put("icon", getActiveAppIconKey());
+                            sendJsResult(reqId, true, out);
+                            break;
+                        }
+                        case "setAppIcon": {
+                            String key = p.optString("icon", "a").toLowerCase(java.util.Locale.US);
+                            JSONObject out = switchAppIcon(key);
+                            sendJsResult(reqId, true, out);
+                            break;
+                        }
                         default:
                             sendJsResult(reqId, false, "unknown-op:" + op);
                     }
@@ -822,5 +850,94 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    private String getActiveAppIconKey() {
+        PackageManager pm = getPackageManager();
+        String pkg = getPackageName();
+        int b = pm.getComponentEnabledSetting(new ComponentName(pkg, pkg + ".MainActivityAliasB"));
+        if (b == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return "b";
+        int c = pm.getComponentEnabledSetting(new ComponentName(pkg, pkg + ".MainActivityAliasC"));
+        if (c == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return "c";
+        return "a";
+    }
+
+    private JSONObject switchAppIcon(String key) {
+        String target = ("b".equals(key) || "c".equals(key)) ? key : "a";
+        JSONObject out = new JSONObject();
+        try {
+            PackageManager pm = getPackageManager();
+            String pkg = getPackageName();
+            String[] keys = {"a", "b", "c"};
+            String[] aliases = {
+                    pkg + ".MainActivityAliasA",
+                    pkg + ".MainActivityAliasB",
+                    pkg + ".MainActivityAliasC"
+            };
+            int targetIdx = "b".equals(target) ? 1 : ("c".equals(target) ? 2 : 0);
+            // 先启用目标 alias 再禁用其余，避免桌面瞬间无任何 LAUNCHER 入口；不重启 App
+            pm.setComponentEnabledSetting(
+                    new ComponentName(pkg, aliases[targetIdx]),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+            );
+            for (int i = 0; i < keys.length; i++) {
+                if (i == targetIdx) continue;
+                pm.setComponentEnabledSetting(
+                        new ComponentName(pkg, aliases[i]),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                );
+            }
+            runOnUiThread(() -> Toast.makeText(
+                    MainActivity.this,
+                    "已切换图标，桌面可能需要几秒刷新",
+                    Toast.LENGTH_SHORT
+            ).show());
+            out.put("ok", true);
+            out.put("icon", target);
+        } catch (Exception e) {
+            AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), e);
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
+    private JSONObject readAppLogs() {
+        JSONObject out = new JSONObject();
+        JSONArray filesArr = new JSONArray();
+        try {
+            File logsDir = new File(new File(getFilesDir(), "writer_data"), "logs");
+            if (logsDir.exists() && logsDir.isDirectory()) {
+                File[] list = logsDir.listFiles();
+                if (list != null) {
+                    Arrays.sort(list, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                    for (File f : list) {
+                        if (!f.isFile()) continue;
+                        String text = new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8);
+                        if (text.length() > 16384) {
+                            text = "...(已截断前段)\n" + text.substring(text.length() - 16384);
+                        }
+                        JSONObject fo = new JSONObject();
+                        fo.put("name", f.getName());
+                        fo.put("content", text);
+                        filesArr.put(fo);
+                    }
+                }
+            }
+            out.put("ok", true);
+            out.put("files", filesArr);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 }

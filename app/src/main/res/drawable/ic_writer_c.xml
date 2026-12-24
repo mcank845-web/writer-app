@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 套 C：深色底（夜间） -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#232328" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item android:left="14dp" android:top="14dp" android:right="14dp" android:bottom="14dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#E5DAC3" />
+            <corners android:radius="6dp" />
+        </shape>
+    </item>
+</layer-list>

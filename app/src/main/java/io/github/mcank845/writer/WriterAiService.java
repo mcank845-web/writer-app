@@ -45,6 +45,7 @@ public final class WriterAiService {
     public static final int DEFAULT_MAX_ISSUES = 20;
     public static final int CONNECT_TIMEOUT_MS = 15000;
     public static final int MAX_SEEN_CHAPTERS = 20;
+    public static final int MAX_HISTORY_ITEMS = 200;
 
     public static final String SYSTEM_PROMPT =
             "你是中文校对。下面给出按 段号-句号 编号的正文。\n" +
@@ -63,6 +64,7 @@ public final class WriterAiService {
     private final File cfgFile;
     private final File ledgerFile;
     private final File seenFile;
+    private final File historyFile;
     private final Object aiLock = new Object();
 
     public WriterAiService(File appFilesDir, File logRootDir) {
@@ -73,6 +75,7 @@ public final class WriterAiService {
         this.cfgFile = new File(aiDir, "cfg.json");
         this.ledgerFile = new File(aiDir, "ledger.jsonl");
         this.seenFile = new File(aiDir, "seen.json");
+        this.historyFile = new File(aiDir, "history.json");
         ensureDirs();
     }
 
@@ -695,6 +698,8 @@ public final class WriterAiService {
             int totalCalls = 0;
             int okCalls = 0;
             double totalCost = 0d;
+            double todayCost = 0d;
+            String todayYmd = AtomicFileOps.utcPlus8Ymd(System.currentTimeMillis());
             if (ledgerFile.exists() && ledgerFile.isFile()) {
                 try {
                     String raw = new String(AtomicFileOps.readAllBytes(ledgerFile), StandardCharsets.UTF_8);
@@ -707,7 +712,12 @@ public final class WriterAiService {
                             JSONObject row = new JSONObject(t);
                             totalCalls++;
                             if (row.optBoolean("ok", false)) okCalls++;
-                            totalCost += row.optDouble("estCost", 0d);
+                            double c = row.optDouble("estCost", 0d);
+                            totalCost += c;
+                            long at = row.optLong("at", 0L);
+                            if (at > 0 && todayYmd.equals(AtomicFileOps.utcPlus8Ymd(at))) {
+                                todayCost += c;
+                            }
                             parsed.add(row);
                         } catch (Exception ignored) {
                         }
@@ -726,10 +736,100 @@ public final class WriterAiService {
                 out.put("items", items);
                 out.put("totalCalls", totalCalls);
                 out.put("okCalls", okCalls);
+                out.put("todayCost", Math.round(todayCost * 1_000_000.0d) / 1_000_000.0d);
                 out.put("totalCost", Math.round(totalCost * 1_000_000.0d) / 1_000_000.0d);
             } catch (JSONException ignored) {
             }
             return out;
+        }
+    }
+
+    /** 读取查病句历史记录（files/ai/history.json，按时间倒序，最多 200 条）。 */
+    public JSONObject aiListHistory() {
+        synchronized (aiLock) {
+            JSONArray items = readHistoryArray();
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ok", true);
+                out.put("items", items);
+            } catch (JSONException ignored) {
+            }
+            return out;
+        }
+    }
+
+    /** 追加一条查病句历史记录到 files/ai/history.json（倒序，上限 200 条）。 */
+    public JSONObject aiAddHistory(JSONObject entry) {
+        synchronized (aiLock) {
+            JSONObject out = new JSONObject();
+            if (entry == null) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", "empty-entry");
+                } catch (JSONException ignored) {
+                }
+                return out;
+            }
+            try {
+                ensureDirs();
+                JSONArray prev = readHistoryArray();
+                JSONObject clean = new JSONObject();
+                long now = entry.optLong("at", System.currentTimeMillis());
+                String id = entry.optString("id", "").trim();
+                if (id.isEmpty()) id = "h_" + now + "_" + prev.length();
+                clean.put("id", id);
+                clean.put("bookId", entry.optString("bookId", ""));
+                clean.put("bookTitle", entry.optString("bookTitle", ""));
+                clean.put("chapterId", entry.optString("chapterId", ""));
+                clean.put("chapterTitle", entry.optString("chapterTitle", ""));
+                clean.put("at", now);
+                clean.put("roundCount", Math.max(1, entry.optInt("roundCount", 1)));
+                JSONArray iss = entry.optJSONArray("issues");
+                if (iss == null) iss = new JSONArray();
+                clean.put("issueCount", iss.length());
+                clean.put("issues", iss);
+
+                JSONArray next = new JSONArray();
+                next.put(clean);
+                for (int i = 0; i < prev.length() && next.length() < MAX_HISTORY_ITEMS; i++) {
+                    JSONObject item = prev.optJSONObject(i);
+                    if (item != null) next.put(item);
+                }
+                JSONObject root = new JSONObject();
+                root.put("items", next);
+                AtomicFileOps.atomicWriteUtf8(historyFile, root.toString());
+
+                out.put("ok", true);
+                out.put("items", next);
+                return out;
+            } catch (Exception e) {
+                AtomicFileOps.writeCrashLog(logRootDir, e);
+                try {
+                    out.put("ok", false);
+                    out.put("error", e.getMessage());
+                } catch (JSONException ignored) {
+                }
+                return out;
+            }
+        }
+    }
+
+    private JSONArray readHistoryArray() {
+        if (!historyFile.exists() || !historyFile.isFile()) return new JSONArray();
+        AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(historyFile, text -> {
+            try {
+                JSONObject o = new JSONObject(text);
+                return o.opt("items") instanceof JSONArray;
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        if (rr.text == null) return new JSONArray();
+        try {
+            JSONArray arr = new JSONObject(rr.text).optJSONArray("items");
+            return arr != null ? arr : new JSONArray();
+        } catch (Exception e) {
+            return new JSONArray();
         }
     }
 

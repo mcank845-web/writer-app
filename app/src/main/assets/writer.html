@@ -17,8 +17,8 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{width:100%;height:100%;overflow:hidden}
   body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--ff);
-    height:100%;overflow:hidden;-webkit-text-size-adjust:100%}
-  .view{display:none;flex-direction:column;width:100%;height:100%;min-width:0}
+    height:100%;overflow:hidden;-webkit-text-size-adjust:100%;display:flex;flex-direction:column}
+  .view{display:none;flex-direction:column;width:100%;flex:1;min-height:0;min-width:0}
   .view.on{display:flex}
   header{display:flex;align-items:center;flex-wrap:nowrap;gap:7px;flex:none;width:100%;min-width:0;
     overflow-x:auto;overflow-y:hidden;
@@ -150,6 +150,30 @@
     border:1px solid var(--bd);background:transparent;color:var(--fg)}
   .ai-ledger{margin-top:10px;padding-top:10px;border-top:1px solid var(--bd);font-size:12px;color:var(--sub);line-height:1.6}
   .ai-ledger-row{padding:4px 0;border-bottom:1px dashed var(--bd)}
+  .tabbar{display:flex;align-items:stretch;flex:none;width:100%;background:var(--bar);
+    border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom);
+    height:calc(56px + env(safe-area-inset-bottom))}
+  .tabbar.hide{display:none}
+  .tabbtn{flex:1;border:none;border-radius:0;background:transparent;color:var(--sub);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    font-size:12px;padding:4px 0}
+  .tabbtn:active{background:rgba(0,0,0,.05)}
+  .tabbtn .ti{font-size:18px;line-height:1.1}
+  .tabbtn.on{color:var(--acc);font-weight:600}
+  .set-body{padding:12px var(--pad-r) 28px var(--pad-l);max-width:600px;width:100%;margin:0 auto}
+  .set-sec{margin-bottom:18px}
+  .set-sec-t{font-size:12px;color:var(--sub);font-weight:600;margin:0 0 6px 4px;letter-spacing:.04em}
+  .set-card{background:var(--bar);border:1px solid var(--bd);border-radius:12px;overflow:hidden}
+  .set-row{display:flex;align-items:center;gap:10px;padding:11px 12px;border-bottom:1px solid var(--bd);font-size:14px}
+  .set-row:last-child{border-bottom:none}
+  .set-row>label{width:5.4em;color:var(--sub);flex:none;font-size:13.5px}
+  .icon-opts{display:flex;gap:10px;flex:1}
+  .icon-opt{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 4px;
+    border:1px solid var(--bd);border-radius:10px;cursor:pointer;font-size:11.5px;color:var(--sub)}
+  .icon-opt.on{border-color:var(--acc);color:var(--fg);background:rgba(166,124,82,.1);font-weight:600}
+  .icon-swatch{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 1px 4px rgba(0,0,0,.16)}
+  .icon-swatch i{width:16px;height:16px;border-radius:4px;display:block}
 </style>
 </head>
 <body>
@@ -161,6 +185,7 @@
     <button id="btnBackup">备份</button>
     <button id="btnRestore">恢复</button>
     <button id="btnNewBook" class="pri">+ 新书</button>
+    <button id="btnShelfSettings" title="设置" aria-label="设置">⚙</button>
   </header>
   <div class="wsbar">
     <span class="ws-link" id="wsStatusBtn">工作区：检测中</span>
@@ -201,6 +226,26 @@
   <div class="ai-drawer" id="aiDrawer"></div>
 </div>
 
+<div id="v-chat" class="view">
+  <header>
+    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1;white-space:nowrap">对话 · 查病句记录</span>
+  </header>
+  <main><div class="list" id="chatList"></div></main>
+</div>
+
+<div id="v-set" class="view">
+  <header>
+    <button id="btnSetBack">‹ 书架</button>
+    <span style="font-size:15px;font-weight:600;color:var(--fg);flex:1">设置</span>
+  </header>
+  <main><div class="set-body" id="setBody"></div></main>
+</div>
+
+<nav id="tabBar" class="tabbar">
+  <button id="tabShelf" class="tabbtn on"><span class="ti">📚</span><span>书架</span></button>
+  <button id="tabChat" class="tabbtn"><span class="ti">💬</span><span>对话</span></button>
+</nav>
+
 <input type="file" id="fileImport" accept=".json" style="display:none">
 <input type="file" id="fileTxt" accept=".txt,text/plain" multiple style="display:none">
 <input type="file" id="fileJson" accept=".json,application/json" multiple style="display:none">
@@ -211,8 +256,9 @@
   'use strict';
 
   const $ = function(s){ return document.querySelector(s); };
-  const vShelf=$('#v-shelf'), vBook=$('#v-book'), vEdit=$('#v-edit');
-  const bookListEl=$('#bookList'), chListEl=$('#chList'), boxBar=$('#boxBar');
+  const vShelf=$('#v-shelf'), vBook=$('#v-book'), vEdit=$('#v-edit'), vChat=$('#v-chat'), vSet=$('#v-set');
+  const bookListEl=$('#bookList'), chListEl=$('#chList'), chatListEl=$('#chatList'), setBodyEl=$('#setBody'), boxBar=$('#boxBar');
+  const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
 
   // ---------------- 存储适配层（文件后端桥，v1.2.6 分片懒加载 + 只读保护） ----------------
@@ -223,7 +269,7 @@
   };
   let _reqSeq = 1;
   const _pendingReqs = {};
-  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[] };
+  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], appIcon:'a' };
   const _aiStreamState = {};
 
   window.__aiChunk = function(reqId, delta){
@@ -450,7 +496,30 @@
       const lim = Number(p.limit)||50;
       const items = _memFallback.aiLedger.slice(-lim).reverse();
       const totalCost = _memFallback.aiLedger.reduce(function(m,r){ return m+(Number(r.estCost)||0); },0);
-      return Promise.resolve({ ok:true, items:items, totalCalls:_memFallback.aiLedger.length, okCalls:_memFallback.aiLedger.filter(function(x){return x.ok;}).length, totalCost:totalCost });
+      const ymd = todayYmdUtc8(Date.now());
+      const todayCost = _memFallback.aiLedger.reduce(function(m,r){ return m + (r.at && todayYmdUtc8(r.at)===ymd ? (Number(r.estCost)||0) : 0); },0);
+      return Promise.resolve({ ok:true, items:items, totalCalls:_memFallback.aiLedger.length, okCalls:_memFallback.aiLedger.filter(function(x){return x.ok;}).length, todayCost:todayCost, totalCost:totalCost });
+    }
+    if(op==='aiListHistory'){
+      return Promise.resolve({ ok:true, items:_memFallback.aiHistory.slice() });
+    }
+    if(op==='aiAddHistory'){
+      const row = Object.assign({ id:'h_'+Date.now(), at:Date.now() }, p || {});
+      row.issueCount = Array.isArray(row.issues) ? row.issues.length : 0;
+      _memFallback.aiHistory.unshift(row);
+      if(_memFallback.aiHistory.length > 200) _memFallback.aiHistory.length = 200;
+      return Promise.resolve({ ok:true, items:_memFallback.aiHistory.slice() });
+    }
+    if(op==='readLogs'){
+      return Promise.resolve({ ok:true, files:[] });
+    }
+    if(op==='getAppIcon'){
+      return Promise.resolve({ ok:true, icon:_memFallback.appIcon || 'a' });
+    }
+    if(op==='setAppIcon'){
+      const k = (p && (p.icon==='b'||p.icon==='c')) ? p.icon : 'a';
+      _memFallback.appIcon = k;
+      return Promise.resolve({ ok:true, icon:k });
     }
     if(op==='aiCheck'){
       if(!_memFallback.aiCfg.hasKey){
@@ -520,7 +589,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:0 };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:0, autoBackup:true };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -877,9 +946,16 @@
   }
 
   // ---------------- 渲染 ----------------
+  let shelfSubView = 'shelf';
   function show(view){
-    [vShelf,vBook,vEdit].forEach(function(v){ v.classList.remove('on'); });
-    view.classList.add('on');
+    [vShelf,vBook,vEdit,vChat,vSet].forEach(function(v){ if(v) v.classList.remove('on'); });
+    if(view) view.classList.add('on');
+    if(view===vShelf) shelfSubView='shelf';
+    else if(view===vBook) shelfSubView='book';
+    const showTabs = (view===vShelf || view===vBook || view===vChat);
+    if(tabBarEl) tabBarEl.classList.toggle('hide', !showTabs);
+    if(tabShelfBtn) tabShelfBtn.classList.toggle('on', view===vShelf || view===vBook);
+    if(tabChatBtn) tabChatBtn.classList.toggle('on', view===vChat);
   }
 
   function renderShelf(){
@@ -974,8 +1050,10 @@
 
   // ---------------- 导航 ----------------
   function currentView(){
-    if(vEdit.classList.contains('on')) return 'edit';
-    if(vBook.classList.contains('on')) return 'book';
+    if(vEdit && vEdit.classList.contains('on')) return 'edit';
+    if(vSet && vSet.classList.contains('on')) return 'set';
+    if(vChat && vChat.classList.contains('on')) return 'chat';
+    if(vBook && vBook.classList.contains('on')) return 'book';
     return 'shelf';
   }
   function goShelfInternal(){ closeAiDrawer(); flushSave(); S.bookId=null; S.chId=null; renderShelf(); show(vShelf); }
@@ -1028,6 +1106,8 @@
     if(aiState && aiState.open){ closeAiDrawer(); return true; }
     const cur = currentView();
     if(cur==='edit'){ goBookInternal(); return true; }
+    if(cur==='set'){ show(vShelf); return true; }
+    if(cur==='chat'){ show(shelfSubView==='book'&&S.bookId ? vBook : vShelf); return true; }
     if(cur==='book'){ goShelfInternal(); return true; }
     return false;
   };
@@ -2094,6 +2174,7 @@
   }
   async function maybeAutoBackup(force){
     if(X.readonly || !X.wsConnected || !S.books.length) return;
+    if(!force && S.cfg && S.cfg.autoBackup===false) return;
     if(!hasNativeBridge() && !window.__WRITER_BRIDGE__) return;
     try{
       const ymd=todayYmdUtc8(Date.now());
@@ -2479,37 +2560,180 @@
     });
   }
 
-  // ---------------- 设置面板 ----------------
-  function openSettings(){
-    const mask=document.createElement('div'); mask.className='mask';
-    const box=document.createElement('div'); box.className='sheet';
-    box.innerHTML=
-      '<div class="sh">设置</div>'+
-      '<div class="sheet-list">'+
-        '<div class="row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
-        '<div class="row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
-        '<div class="row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
-        '<div class="row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
-        '<div class="row"><label>字体</label><select id="pFf">'+
-          '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
-        '</select></div>'+
-        '<div class="row"><label>稿箱上限</label>'+
+  // ---------------- 全屏设置页（v1.3.1 五组：AI / 写作 / 显示 / 数据 / 关于） ----------------
+  async function showLogsModal(){
+    let r = null;
+    try{ r = await bridgeCall('readLogs', {}); }catch(e){}
+    const files = (r && Array.isArray(r.files)) ? r.files : [];
+    const combined = files.length
+      ? files.map(function(f){ return '=== ' + f.name + ' ===\n' + (f.content || ''); }).join('\n\n')
+      : '暂无日志文件。';
+
+    const mask = document.createElement('div'); mask.className='mask'; mask.id='logsModal';
+    mask.style.alignItems='center'; mask.style.padding='14px';
+    const card = document.createElement('div'); card.className='modal-card';
+    card.style.maxWidth='560px';
+    card.innerHTML =
+      '<h3>运行日志（files/writer_data/logs/）</h3>'+
+      '<textarea id="logsText" readonly style="width:100%;height:260px;font-family:var(--ff);font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);resize:none"></textarea>'+
+      '<div class="btns" style="flex-direction:row">'+
+        '<button id="btnCopyLogs" class="pri">复制全部</button>'+
+        '<button id="btnCloseLogs">关闭</button>'+
+      '</div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    const ta = card.querySelector('#logsText');
+    ta.value = combined;
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnCloseLogs').addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnCopyLogs').addEventListener('click', async function(){
+      try{
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          await navigator.clipboard.writeText(ta.value);
+          toast('已复制日志到剪贴板');
+          return;
+        }
+      }catch(e){}
+      try{
+        ta.select();
+        document.execCommand('copy');
+        toast('已复制日志到剪贴板');
+      }catch(e){
+        toast('请长按文本框手动全选复制');
+      }
+    });
+  }
+
+  async function openSettingsPage(){
+    if(!setBodyEl) return;
+    show(vSet);
+    let aiCfg = null, led = null, iconRes = null;
+    try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
+    try{ led = await bridgeCall('aiLedger', { limit: 15 }); }catch(e){}
+    try{ iconRes = await bridgeCall('getAppIcon', {}); }catch(e){}
+    aiCfg = aiCfg || { hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
+    const activeIcon = (iconRes && iconRes.icon) ? iconRes.icon : 'a';
+
+    const keyLabel = aiCfg.hasKey ? ('已配置 ····' + (aiCfg.tail4 || '****')) : '未配置';
+    const todayCost = Number(led && led.todayCost || 0).toFixed(4);
+    const totalCost = Number(led && led.totalCost || 0).toFixed(4);
+    const autoBakOn = !(S.cfg && S.cfg.autoBackup === false);
+    const wsText = X.wsConnected ? ('已连接' + (X.wsLabel ? '（' + X.wsLabel + '）' : '')) : '未连接';
+
+    setBodyEl.innerHTML =
+      '<div class="set-sec"><div class="set-sec-t">AI</div><div class="set-card">'+
+        '<div class="set-row"><label>接口地址</label><input class="ai-in" id="setAiUrl" type="text" placeholder="https://api.openai.com/v1"></div>'+
+        '<div class="set-row"><label>模型</label><input class="ai-in" id="setAiModel" type="text" placeholder="gpt-4o-mini"></div>'+
+        '<div class="set-row" id="setAiKeyRow" style="cursor:pointer"><label>API Key</label>'+
+          '<span id="setAiKeyLabel" style="flex:1;color:'+(aiCfg.hasKey?'var(--ok)':'var(--danger)')+'">'+esc(keyLabel)+'</span>'+
+          '<span style="font-size:12px;color:var(--sub)">点击修改 ›</span></div>'+
+        '<div class="set-row" id="setAiKeyEdit" style="display:none">'+
+          '<input class="ai-in" id="setAiKeyIn" type="password" autocomplete="off" placeholder="输入新 API Key（留空不改）">'+
+          '<button id="setAiKeySave" class="pri">保存</button>'+
+          (aiCfg.hasKey?'<button id="setAiKeyClr">清除</button>':'')+
+        '</div>'+
+        '<div class="set-row"><label>多轮自检</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
+          '<input id="setAiMulti" type="checkbox">开启（最多 3 轮，第 2/3 轮去重）</label></div>'+
+        '<div class="set-row"><label>累计花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+      '</div></div>'+
+
+      '<div class="set-sec"><div class="set-sec-t">写作</div><div class="set-card">'+
+        '<div class="set-row"><label>稿箱上限</label>'+
           '<label style="width:auto;display:flex;align-items:center;gap:4px;color:var(--fg)"><input id="pBoxUnlim" type="checkbox">不限</label>'+
           '<input id="pBox" type="number" min="0" max="20" step="1"><span style="color:var(--sub);font-size:12px">章</span></div>'+
-      '</div>'+
-      '<div class="foot" style="flex:none"><button id="pAiSet">AI 设置</button><button id="pExp">导出本章</button><button id="pFull">横屏</button><button id="pClose" class="pri">收起</button></div>';
-    mask.appendChild(box); document.body.appendChild(mask);
-    const settingsList=box.querySelector('.sheet-list');
-    if(settingsList) bindSheetScrollHint(box, settingsList);
-    box.addEventListener('click',function(e){ e.stopPropagation(); });
-    mask.addEventListener('click',function(){ mask.remove(); });
+        '<div class="set-row"><label>自动备份</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
+          '<input id="setAutoBak" type="checkbox">开启（每日自动备份到工作区 _备份/）</label></div>'+
+      '</div></div>'+
 
-    const fs=box.querySelector('#pFs'), lh=box.querySelector('#pLh'), mw=box.querySelector('#pMw'),
-          ffsl=box.querySelector('#pFf'), swBox=box.querySelector('#pSw'), pBox=box.querySelector('#pBox'), pBoxUnlim=box.querySelector('#pBoxUnlim');
-    fs.value=S.cfg.fs; box.querySelector('#pFsv').textContent=S.cfg.fs;
-    lh.value=Math.round(S.cfg.lh*10); box.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1);
-    mw.value=S.cfg.mw; box.querySelector('#pMwv').textContent=S.cfg.mw;
-    ffsl.value=S.cfg.font;
+      '<div class="set-sec"><div class="set-sec-t">显示</div><div class="set-card">'+
+        '<div class="set-row"><label>字号</label><input id="pFs" type="range" min="14" max="30" step="1"><span id="pFsv"></span></div>'+
+        '<div class="set-row"><label>行距</label><input id="pLh" type="range" min="15" max="26" step="1"><span id="pLhv"></span></div>'+
+        '<div class="set-row"><label>版心</label><input id="pMw" type="range" min="26" max="56" step="1"><span id="pMwv"></span></div>'+
+        '<div class="set-row"><label>底色</label><div class="sw" id="pSw"></div></div>'+
+        '<div class="set-row"><label>字体</label><select id="pFf">'+
+          '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
+        '</select></div>'+
+        '<div class="set-row"><label>应用图标</label><div class="icon-opts" id="setIconOpts">'+
+          '<div class="icon-opt'+(activeIcon==='a'?' on':'')+'" data-icon="a"><span class="icon-swatch" style="background:#D98A3C"><i style="background:#FAF4E7"></i></span><span>橙黄底'+(activeIcon==='a'?' ✓':'')+'</span></div>'+
+          '<div class="icon-opt'+(activeIcon==='b'?' on':'')+'" data-icon="b"><span class="icon-swatch" style="background:#F7EFD9"><i style="background:#A67C52"></i></span><span>米黄底'+(activeIcon==='b'?' ✓':'')+'</span></div>'+
+          '<div class="icon-opt'+(activeIcon==='c'?' on':'')+'" data-icon="c"><span class="icon-swatch" style="background:#232328"><i style="background:#E5DAC3"></i></span><span>深色底'+(activeIcon==='c'?' ✓':'')+'</span></div>'+
+        '</div></div>'+
+      '</div></div>'+
+
+      '<div class="set-sec"><div class="set-sec-t">数据</div><div class="set-card">'+
+        '<div class="set-row"><label>工作区</label><span id="setWsState" style="flex:1;color:'+(X.wsConnected?'var(--ok)':'var(--sub)')+';overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(wsText)+'</span>'+
+          '<button id="setWsReauth">重新授权</button></div>'+
+        '<div class="set-row"><label>备份</label><span style="flex:1;color:var(--sub)">导出书架全量备份</span><button id="setBakNow">立即备份</button></div>'+
+        '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与异常日志</span><button id="setViewLogs">查看日志</button></div>'+
+      '</div></div>'+
+
+      '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.1（10301）</span></div>'+
+        '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
+      '</div></div>';
+
+    // 绑定 AI 组
+    const aiUrlIn = setBodyEl.querySelector('#setAiUrl');
+    const aiModelIn = setBodyEl.querySelector('#setAiModel');
+    const aiMultiIn = setBodyEl.querySelector('#setAiMulti');
+    aiUrlIn.value = aiCfg.baseUrl || 'https://api.openai.com/v1';
+    aiModelIn.value = aiCfg.model || 'gpt-4o-mini';
+    aiMultiIn.checked = !!aiCfg.multiRound;
+
+    async function saveAiPartial(extra){
+      const payload = Object.assign({
+        baseUrl: aiUrlIn.value.trim(),
+        model: aiModelIn.value.trim(),
+        multiRound: aiMultiIn.checked
+      }, extra || {});
+      const r = await bridgeCall('aiSetCfg', payload);
+      if(r && r.ok) toast('AI 设置已保存');
+      else toast((r && r.error) || '保存失败');
+      return r;
+    }
+    aiUrlIn.addEventListener('change', function(){ saveAiPartial(); });
+    aiModelIn.addEventListener('change', function(){ saveAiPartial(); });
+    aiMultiIn.addEventListener('change', function(){ saveAiPartial(); });
+
+    const keyRow = setBodyEl.querySelector('#setAiKeyRow');
+    const keyEdit = setBodyEl.querySelector('#setAiKeyEdit');
+    keyRow.addEventListener('click', function(){
+      keyEdit.style.display = keyEdit.style.display==='none' ? 'flex' : 'none';
+    });
+    const keySaveBtn = setBodyEl.querySelector('#setAiKeySave');
+    if(keySaveBtn) keySaveBtn.addEventListener('click', async function(){
+      const kv = setBodyEl.querySelector('#setAiKeyIn').value.trim();
+      const r = await saveAiPartial(kv ? { key: kv } : {});
+      setBodyEl.querySelector('#setAiKeyIn').value = '';
+      if(r && r.ok){
+        const lbl = setBodyEl.querySelector('#setAiKeyLabel');
+        if(lbl){
+          lbl.textContent = r.hasKey ? ('已配置 ····' + (r.tail4 || '****')) : '未配置';
+          lbl.style.color = r.hasKey ? 'var(--ok)' : 'var(--danger)';
+        }
+        keyEdit.style.display = 'none';
+      }
+    });
+    const keyClrBtn = setBodyEl.querySelector('#setAiKeyClr');
+    if(keyClrBtn) keyClrBtn.addEventListener('click', async function(){
+      const r = await bridgeCall('aiSetCfg', { clearKey: true });
+      if(r && r.ok){
+        const lbl = setBodyEl.querySelector('#setAiKeyLabel');
+        if(lbl){ lbl.textContent='未配置'; lbl.style.color='var(--danger)'; }
+        keyClrBtn.remove();
+        toast('已清除 API Key');
+      }
+    });
+
+    // 绑定写作组
+    const pBox = setBodyEl.querySelector('#pBox'), pBoxUnlim = setBodyEl.querySelector('#pBoxUnlim');
+    const autoBakIn = setBodyEl.querySelector('#setAutoBak');
+    autoBakIn.checked = autoBakOn;
+    autoBakIn.addEventListener('change', function(){
+      S.cfg.autoBackup = !!this.checked;
+      saveCfg();
+      toast(this.checked ? '已开启每日自动备份' : '已关闭自动备份');
+    });
     function syncBoxInputs(){
       const cur=boxSize();
       pBoxUnlim.checked = (cur<=0);
@@ -2518,7 +2742,27 @@
       pBox.placeholder = cur>0 ? '' : '不限';
     }
     syncBoxInputs();
+    pBoxUnlim.addEventListener('change',function(){
+      S.cfg.boxSize = this.checked ? 0 : 5;
+      syncBoxInputs(); saveCfg();
+      renderShelf();
+      toast(this.checked ? '已取消稿箱上限（不限）' : '稿箱上限设为 5 章');
+    });
+    pBox.addEventListener('change',function(){
+      let v=parseInt(this.value,10); if(isNaN(v)) v=0;
+      v = v<=0 ? 0 : Math.max(1,Math.min(20,v));
+      S.cfg.boxSize=v; syncBoxInputs(); saveCfg();
+      renderShelf();
+      toast(v<=0 ? '已取消稿箱上限（不限）' : ('稿箱上限改为 '+v+' 章'));
+    });
 
+    // 绑定显示组
+    const fs=setBodyEl.querySelector('#pFs'), lh=setBodyEl.querySelector('#pLh'), mw=setBodyEl.querySelector('#pMw'),
+          ffsl=setBodyEl.querySelector('#pFf'), swBox=setBodyEl.querySelector('#pSw');
+    fs.value=S.cfg.fs; setBodyEl.querySelector('#pFsv').textContent=S.cfg.fs;
+    lh.value=Math.round(S.cfg.lh*10); setBodyEl.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1);
+    mw.value=S.cfg.mw; setBodyEl.querySelector('#pMwv').textContent=S.cfg.mw;
+    ffsl.value=S.cfg.font;
     THEMES.forEach(function(t){
       const i=document.createElement('i');
       i.dataset.id=t.id; i.style.background=t.bg;
@@ -2530,31 +2774,112 @@
       });
       swBox.appendChild(i);
     });
-
-    fs.addEventListener('input',function(){ S.cfg.fs=+this.value; box.querySelector('#pFsv').textContent=this.value; applyCfg(); saveCfg(); });
-    lh.addEventListener('input',function(){ S.cfg.lh=(+this.value)/10; box.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1); applyCfg(); saveCfg(); });
-    mw.addEventListener('input',function(){ S.cfg.mw=+this.value; box.querySelector('#pMwv').textContent=this.value; applyCfg(); saveCfg(); });
+    fs.addEventListener('input',function(){ S.cfg.fs=+this.value; setBodyEl.querySelector('#pFsv').textContent=this.value; applyCfg(); saveCfg(); });
+    lh.addEventListener('input',function(){ S.cfg.lh=(+this.value)/10; setBodyEl.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1); applyCfg(); saveCfg(); });
+    mw.addEventListener('input',function(){ S.cfg.mw=+this.value; setBodyEl.querySelector('#pMwv').textContent=this.value; applyCfg(); saveCfg(); });
     ffsl.addEventListener('change',function(){ S.cfg.font=this.value; applyCfg(); saveCfg(); });
-    pBoxUnlim.addEventListener('change',function(){
-      S.cfg.boxSize = this.checked ? 0 : 5;
-      syncBoxInputs(); saveCfg();
-      if(S.bookId) renderBook(); else renderShelf();
-      toast(this.checked ? '已取消稿箱上限（不限）' : '稿箱上限设为 5 章');
+
+    // 应用图标切换（A / B / C）
+    const iconNames = { a:'橙黄底', b:'米黄底', c:'深色底' };
+    Array.prototype.forEach.call(setBodyEl.querySelectorAll('.icon-opt'), function(opt){
+      opt.addEventListener('click', async function(){
+        const target = opt.dataset.icon;
+        const r = await bridgeCall('setAppIcon', { icon: target });
+        if(r && r.ok){
+          Array.prototype.forEach.call(setBodyEl.querySelectorAll('.icon-opt'), function(el){
+            const k = el.dataset.icon;
+            const on = (k === target);
+            el.classList.toggle('on', on);
+            const sp = el.querySelectorAll('span')[1];
+            if(sp) sp.textContent = iconNames[k] + (on ? ' ✓' : '');
+          });
+          toast('已切换图标，桌面可能需要几秒刷新');
+        }
+      });
     });
-    pBox.addEventListener('change',function(){
-      let v=parseInt(this.value,10); if(isNaN(v)) v=0;
-      v = v<=0 ? 0 : Math.max(1,Math.min(20,v));
-      S.cfg.boxSize=v; syncBoxInputs(); saveCfg();
-      if(S.bookId) renderBook(); else renderShelf();
-      toast(v<=0 ? '已取消稿箱上限（不限）' : ('稿箱上限改为 '+v+' 章'));
+
+    // 绑定数据组
+    setBodyEl.querySelector('#setWsReauth').addEventListener('click', async function(){
+      await pickWorkspaceDir();
+      const wsSt = setBodyEl.querySelector('#setWsState');
+      if(wsSt){
+        wsSt.textContent = X.wsConnected ? ('已连接' + (X.wsLabel ? '（' + X.wsLabel + '）' : '')) : '未连接';
+        wsSt.style.color = X.wsConnected ? 'var(--ok)' : 'var(--sub)';
+      }
     });
-    box.querySelector('#pAiSet').addEventListener('click',function(){ mask.remove(); openAiSettings(); });
-    box.querySelector('#pExp').addEventListener('click',function(){ mask.remove(); exportChapter(); });
-    box.querySelector('#pFull').addEventListener('click',function(){
-      mask.remove();
-      toggleLandscape();
+    setBodyEl.querySelector('#setBakNow').addEventListener('click', function(){ backup(); });
+    setBodyEl.querySelector('#setViewLogs').addEventListener('click', showLogsModal);
+  }
+
+  function openAiSettings(){ openSettingsPage(); }
+  function openSettings(){ openSettingsPage(); }
+
+  // ---------------- 对话页（2.4 查病句历史列表，不做聊天输入框） ----------------
+  function fmtShortTime(ts){
+    if(!ts) return '';
+    const d = new Date(ts);
+    const p = function(n){ return (n<10?'0':'')+n; };
+    return p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+  }
+
+  async function renderChatHistory(){
+    if(!chatListEl) return;
+    let list = [];
+    try{
+      const r = await bridgeCall('aiListHistory', {});
+      if(r && Array.isArray(r.items)) list = r.items;
+    }catch(e){}
+    if(!list.length){
+      chatListEl.innerHTML = '<div class="empty">还没有查过病句。<br>在章节页点 ⋯ → 查病句 试试。</div>';
+      return;
+    }
+    chatListEl.innerHTML = list.map(function(it, idx){
+      const bt = it.bookTitle ? ('《'+esc(it.bookTitle)+'》') : '';
+      const ct = esc(it.chapterTitle || '未命名');
+      const cnt = Number(it.issueCount !== undefined ? it.issueCount : (Array.isArray(it.issues)?it.issues.length:0));
+      return '<div class="item" data-hidx="'+idx+'">'+
+        '<div class="t">'+bt+ct+'</div>'+
+        '<div class="s">'+esc(fmtShortTime(it.at))+' · '+cnt+' 条</div>'+
+      '</div>';
+    }).join('');
+    Array.prototype.forEach.call(chatListEl.querySelectorAll('.item'), function(el){
+      el.addEventListener('click', async function(){
+        const idx = parseInt(el.dataset.hidx, 10);
+        const item = list[idx];
+        if(!item || !item.chapterId) return;
+        const bk = S.books.filter(function(b){ return b.id===item.bookId; })[0];
+        if(!bk){ toast('这本书已不在书架（可能已删除）'); return; }
+        S.bookId = item.bookId;
+        if(!S.chapters[item.chapterId]){
+          try{
+            const lr = await bridgeCall('loadChapter', { chapterId: item.chapterId });
+            if(lr && lr.ok && lr.chapter){ S.chapters[lr.chapter.id] = lr.chapter; X.loadedBodyIds.add(lr.chapter.id); }
+          }catch(e){}
+        }
+        if(!S.chapters[item.chapterId]){ toast('这一章已不在书库中'); return; }
+        await openChapter(item.chapterId);
+        openSavedAiHistory(item);
+      });
     });
-    box.querySelector('#pClose').addEventListener('click',function(){ mask.remove(); });
+  }
+
+  function openSavedAiHistory(item){
+    if(!item || !S.chId) return;
+    const text = ed.value || '';
+    const sentences = splitChapterSentences(text);
+    aiState.open = true;
+    aiState.running = false;
+    aiState.chId = S.chId;
+    aiState.text = text;
+    aiState.sentences = sentences;
+    aiState.issues = Array.isArray(item.issues) ? item.issues.slice() : [];
+    aiState.selectedIdx = aiState.issues.length ? 0 : -1;
+    aiState.streamChars = 0;
+    aiState.error = null;
+    aiState.errKind = null;
+    aiState.maxRound = item.roundCount || 1;
+    aiState.round = item.roundCount || 1;
+    renderAiDrawer();
   }
 
   // ---------------- AI 查病句（2.1 / 2.2 / 2.3，绝不改写正文） ----------------
@@ -2873,93 +3198,22 @@
       aiState.running = false;
       if(aiState.issues.length && aiState.selectedIdx < 0) aiState.selectedIdx = 0;
       renderAiDrawer();
+      if(!aiState.error && aiState.chId){
+        const ch = S.chapters[aiState.chId];
+        const bk = ch ? S.books.filter(function(b){ return b.id===ch.bookId; })[0] : null;
+        try{
+          await bridgeCall('aiAddHistory', {
+            bookId: bk ? bk.id : (ch ? ch.bookId : ''),
+            bookTitle: bk ? bk.title : '',
+            chapterId: aiState.chId,
+            chapterTitle: ch ? (ch.title || '未命名') : '',
+            at: Date.now(),
+            roundCount: aiState.round || 1,
+            issues: aiState.issues
+          });
+        }catch(e){}
+      }
     }
-  }
-
-  async function openAiSettings(){
-    let cfg = null, led = null;
-    try{ cfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
-    try{ led = await bridgeCall('aiLedger', { limit: 15 }); }catch(e){}
-    cfg = cfg || { hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
-
-    const prev = document.querySelector('#aiSettingsMask');
-    if(prev) prev.remove();
-    const mask = document.createElement('div'); mask.className='mask'; mask.id='aiSettingsMask';
-    const box = document.createElement('div'); box.className='sheet';
-    const keyStatusText = cfg.hasKey ? ('已配置（尾号 ' + (cfg.tail4 || '****') + '）') : '未配置';
-    const items = (led && Array.isArray(led.items)) ? led.items : [];
-    const ledgerHtml = items.length
-      ? items.slice(0, 8).map(function(r){
-          const st = r.ok ? '成功' : ('失败:' + (r.errKind || 'err'));
-          return '<div class="ai-ledger-row">'+esc(fmtTime(r.at))+' · '+esc(r.model||'')+' · ~'+((r.estInTok||0)+(r.estOutTok||0))+' tok · ¥'+Number(r.estCost||0).toFixed(4)+' · '+esc(st)+'</div>';
-        }).join('')
-      : '<div>暂无调用记录</div>';
-
-    box.innerHTML =
-      '<div class="sh">AI 设置（仅用于「查病句」，绝不改写正文）</div>'+
-      '<div class="sheet-list">'+
-        '<div class="row"><label>Key 状态</label><span id="aiKeyState" style="flex:1;color:'+(cfg.hasKey?'var(--ok)':'var(--danger)')+'">'+esc(keyStatusText)+'</span>'+
-          (cfg.hasKey?'<button id="aiClearKey" style="width:auto;padding:5px 10px;font-size:12px;margin:0">清除 Key</button>':'')+'</div>'+
-        '<div class="row"><label>API Key</label><input class="ai-in" id="aiKeyIn" type="password" autocomplete="off" placeholder="留空表示不修改"></div>'+
-        '<div class="row"><label>接口地址</label><input class="ai-in" id="aiBaseUrl" type="text" placeholder="https://api.openai.com/v1"></div>'+
-        '<div class="row"><label>模型</label><input class="ai-in" id="aiModel" type="text" placeholder="gpt-4o-mini"></div>'+
-        '<div class="row"><label>超时(秒)</label><input id="aiTimeout" type="number" min="15" max="300" step="1">'+
-          '<label style="margin-left:8px">上限(条)</label><input id="aiMaxIssues" type="number" min="1" max="50" step="1"></div>'+
-        '<div class="row"><label>单价/1K</label>'+
-          '<input class="ai-in" id="aiInPrice" type="number" step="0.0001" min="0" placeholder="输入">'+
-          '<input class="ai-in" id="aiOutPrice" type="number" step="0.0001" min="0" placeholder="输出"></div>'+
-        '<div class="row"><label>多轮自检</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
-          '<input id="aiMultiRound" type="checkbox">开启（最多 3 轮，第 2/3 轮附已报位置去重）</label></div>'+
-        '<div class="ai-ledger"><div><b>调用记账</b>（累计 '+(led?led.totalCalls||0:0)+' 次 · 成功 '+(led?led.okCalls||0:0)+' 次 · 估算花费 ¥'+Number(led&&led.totalCost||0).toFixed(4)+'）</div>'+ledgerHtml+'</div>'+
-      '</div>'+
-      '<div class="foot" style="flex:none"><button id="aiCancel">关闭</button><button id="aiSave" class="pri">保存设置</button></div>';
-
-    mask.appendChild(box); document.body.appendChild(mask);
-    const listWrap = box.querySelector('.sheet-list');
-    if(listWrap) bindSheetScrollHint(box, listWrap);
-    box.addEventListener('click', function(e){ e.stopPropagation(); });
-    mask.addEventListener('click', function(){ mask.remove(); });
-
-    box.querySelector('#aiBaseUrl').value = cfg.baseUrl || 'https://api.openai.com/v1';
-    box.querySelector('#aiModel').value = cfg.model || 'gpt-4o-mini';
-    box.querySelector('#aiTimeout').value = cfg.timeoutSec || 90;
-    box.querySelector('#aiMaxIssues').value = cfg.maxIssues || 20;
-    box.querySelector('#aiInPrice').value = cfg.inPricePer1k !== undefined ? cfg.inPricePer1k : 0.001;
-    box.querySelector('#aiOutPrice').value = cfg.outPricePer1k !== undefined ? cfg.outPricePer1k : 0.002;
-    box.querySelector('#aiMultiRound').checked = !!cfg.multiRound;
-
-    const btnClr = box.querySelector('#aiClearKey');
-    if(btnClr) btnClr.addEventListener('click', async function(){
-      const r = await bridgeCall('aiSetCfg', { clearKey: true });
-      if(r && r.ok){
-        const st = box.querySelector('#aiKeyState');
-        if(st){ st.textContent='未配置'; st.style.color='var(--danger)'; }
-        btnClr.remove();
-        toast('已清除 API Key');
-      }
-    });
-    box.querySelector('#aiCancel').addEventListener('click', function(){ mask.remove(); });
-    box.querySelector('#aiSave').addEventListener('click', async function(){
-      const keyVal = box.querySelector('#aiKeyIn').value.trim();
-      const payload = {
-        baseUrl: box.querySelector('#aiBaseUrl').value.trim(),
-        model: box.querySelector('#aiModel').value.trim(),
-        timeoutSec: parseInt(box.querySelector('#aiTimeout').value, 10) || 90,
-        maxIssues: parseInt(box.querySelector('#aiMaxIssues').value, 10) || 20,
-        inPricePer1k: parseFloat(box.querySelector('#aiInPrice').value) || 0,
-        outPricePer1k: parseFloat(box.querySelector('#aiOutPrice').value) || 0,
-        multiRound: box.querySelector('#aiMultiRound').checked
-      };
-      if(keyVal) payload.key = keyVal;
-      const saved = await bridgeCall('aiSetCfg', payload);
-      box.querySelector('#aiKeyIn').value = '';
-      if(saved && saved.ok){
-        toast(saved.hasKey ? ('已保存（Key 尾号 '+(saved.tail4||'****')+'）') : '已保存（未配置 Key）');
-        mask.remove();
-      } else {
-        toast((saved && saved.error) || '保存 AI 设置失败');
-      }
-    });
   }
 
   // ---------------- 事件 ----------------
@@ -2967,18 +3221,35 @@
   $('#btnToShelf').addEventListener('click',goShelf);
   $('#btnToBook').addEventListener('click',goBook);
   $('#btnNewCh').addEventListener('click',newChapter);
+  if($('#btnShelfSettings')) $('#btnShelfSettings').addEventListener('click', openSettingsPage);
+  if($('#btnSetBack')) $('#btnSetBack').addEventListener('click', function(){ show(vShelf); });
+  if(tabShelfBtn) tabShelfBtn.addEventListener('click', function(){
+    const cur = currentView();
+    if(cur === 'chat'){
+      show(shelfSubView==='book' && S.bookId ? vBook : vShelf);
+    } else if(cur === 'book'){
+      goShelf();
+    } else {
+      show(vShelf);
+    }
+  });
+  if(tabChatBtn) tabChatBtn.addEventListener('click', function(){
+    renderChatHistory();
+    show(vChat);
+  });
   $('#btnMore').addEventListener('click',function(){
     const c=S.chapters[S.chId];
     if(!c) return;
     sheet(c.title||'未命名',[
       { label:'查病句（AI 校对）', fn:function(){ openAiProofread(); }},
-      { label:'AI 设置', fn:function(){ openAiSettings(); }},
-      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }},
-      { label:'导出给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
+      c.status==='done'
+        ? { label:'退回草稿', fn:function(){ unfinalize(c.id); }}
+        : { label:'定稿', fn:function(){ finalize(); }},
       { label:'直接导出 txt（草稿也行）', fn:function(){ exportById(c.id); }},
       { label:'导出 Word（.docx，草稿也行）', fn:function(){ exportDocx(c.id); }},
+      { label:'导出给飞书（.docx，仅定稿）', fn:function(){ exportToFeishu(c.id); }},
+      { label:'发到工作区（草稿也行）', fn:function(){ sendToWorkspace(c.id); }},
       { label:'横屏（全屏＋转横）', fn:toggleLandscape },
-      { label:'显示设置', fn:openSettings },
       { label:'全屏', fn:toggleFull }
     ]);
   });
