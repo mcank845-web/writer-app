@@ -1496,7 +1496,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5, rcSkipWarn:false, dailyBudget:1, budgetAckYmd:'', aiPausedYmd:'' };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto', summaryCount:5, summaryMaxChars:1500, summaryMode:'manual', summaryLagX:5, summaryEveryX:5, rcSkipWarn:false, dailyBudget:1, budgetAckYmd:'', aiPausedYmd:'', autoProofOn:false, autoProofMode:'lines', autoProofLines:5, autoProofMinutes:3, autoProofRatioPct:20 };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -2305,6 +2305,7 @@
     captureEditCtx();
     loadHist(id);
     if(typeof a4SyncFloatIfOpen==='function') a4SyncFloatIfOpen('openChapter');
+    if(typeof resetAutoProofBaseline==='function') resetAutoProofBaseline(id, body);
     if(indentFixed){
       const ok=await sPut('chapters',c);
       if(!ok){
@@ -4826,6 +4827,20 @@
           '</div></div>'+
         '<div class="set-row"><label>多轮自检</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
           '<input id="setAiMulti" type="checkbox">开启（最多 3 轮，第 2/3 轮去重）</label></div>'+
+        '<div class="set-row" style="align-items:flex-start"><label style="padding-top:3px">AI 自主提醒</label>'+
+          '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;font-size:13px">'+
+            '<label style="width:auto;display:flex;align-items:center;gap:6px;color:var(--fg)"><input id="setAutoProofOn" type="checkbox">开启（停笔防抖后后台自检，仅提醒、绝不改正文）</label>'+
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--sub);font-size:12.5px">'+
+              '<span>触发频率：</span>'+
+              '<select id="setAutoProofMode" style="padding:4px 6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--fg)">'+
+                '<option value="lines">按行数（增量段落）</option>'+
+                '<option value="time">按时间（分钟）</option>'+
+                '<option value="ratio">按改动比例（%）</option>'+
+              '</select>'+
+              '<input id="setAutoProofVal" type="number" min="1" max="500" step="1" style="width:62px;text-align:center">'+
+              '<span id="setAutoProofUnit">行</span>'+
+            '</div>'+
+          '</div></div>'+
         '<div class="set-row"><label>摘要上下文</label>'+
           '<span style="font-size:12px;color:var(--sub)">前</span><input id="setSumCount" type="number" min="1" max="20" step="1" style="width:52px">'+
           '<span style="font-size:12px;color:var(--sub)">章 · 上限</span><input id="setSumMax" type="number" min="100" max="8000" step="100" style="width:72px">'+
@@ -4908,7 +4923,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.13（20013）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.14（20014）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5041,6 +5056,47 @@
         }
       });
     }
+    const apOnIn = setBodyEl.querySelector('#setAutoProofOn');
+    const apModeSel = setBodyEl.querySelector('#setAutoProofMode');
+    const apValIn = setBodyEl.querySelector('#setAutoProofVal');
+    const apUnitEl = setBodyEl.querySelector('#setAutoProofUnit');
+    function apKeyForMode(m){ return m==='time' ? 'autoProofMinutes' : (m==='ratio' ? 'autoProofRatioPct' : 'autoProofLines'); }
+    function syncAutoProofUi(){
+      const m = (S.cfg && (S.cfg.autoProofMode==='time'||S.cfg.autoProofMode==='ratio')) ? S.cfg.autoProofMode : 'lines';
+      if(apModeSel) apModeSel.value = m;
+      if(apUnitEl) apUnitEl.textContent = m==='time' ? '分钟' : (m==='ratio' ? '%' : '行');
+      if(apValIn) apValIn.value = String((S.cfg && Number(S.cfg[apKeyForMode(m)])>0) ? Math.floor(Number(S.cfg[apKeyForMode(m)])) : (m==='time'?3:(m==='ratio'?20:5)));
+    }
+    if(apOnIn){
+      apOnIn.checked = !!(S.cfg && S.cfg.autoProofOn);
+      apOnIn.addEventListener('change', function(){
+        if(!S.cfg) S.cfg={};
+        S.cfg.autoProofOn = !!this.checked;
+        saveCfg();
+        toast(S.cfg.autoProofOn ? '已开启 AI 自主提醒（默认停笔防抖后触发）' : '已关闭 AI 自主提醒');
+      });
+    }
+    if(apModeSel){
+      apModeSel.addEventListener('change', function(){
+        if(!S.cfg) S.cfg={};
+        S.cfg.autoProofMode = (this.value==='time'||this.value==='ratio') ? this.value : 'lines';
+        saveCfg();
+        syncAutoProofUi();
+      });
+    }
+    if(apValIn){
+      apValIn.addEventListener('change', function(){
+        const m = (S.cfg && (S.cfg.autoProofMode==='time'||S.cfg.autoProofMode==='ratio')) ? S.cfg.autoProofMode : 'lines';
+        const key = apKeyForMode(m);
+        const maxCap = m==='ratio' ? 200 : (m==='time' ? 120 : 200);
+        const n = Math.max(1, Math.min(maxCap, parseInt(this.value, 10) || 1));
+        this.value = String(n);
+        if(!S.cfg) S.cfg={};
+        S.cfg[key] = n;
+        saveCfg();
+      });
+    }
+    syncAutoProofUi();
     const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
     const aiTestRow = setBodyEl.querySelector('#setAiTestRow');
     const aiTestMsg = setBodyEl.querySelector('#setAiTestMsg');
@@ -7282,6 +7338,7 @@
     scheduleSave();
     syncLastEdValue();
     if(typeof a4ScheduleFloatSync==='function') a4ScheduleFloatSync();
+    if(typeof scheduleAutoProofCheck==='function') scheduleAutoProofCheck();
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
     else ensureCaretVisible();
   });
@@ -8539,6 +8596,124 @@
     });
   }
 
+  // ---------------- v2.0.14 B7：AI 自主提醒（默认关，按行数/时间/改动比例防抖自检，绝不改正文） ----------------
+  const AUTO_PROOF_DEBOUNCE_MS = 2500;
+  let _apTimer = 0;
+  let _apRunning = false;
+  let _apBase = { chId:null, lines:0, chars:0, at:0, textSnapshot:'' };
+
+  function apCountLines(txt){
+    const s = String(txt||'').trim();
+    if(!s) return 0;
+    return s.split('\n').filter(function(x){ return x.trim().length > 0; }).length;
+  }
+  function resetAutoProofBaseline(chId, text){
+    _apBase = {
+      chId: chId || S.chId || null,
+      lines: apCountLines(text),
+      chars: cn(text),
+      at: Date.now(),
+      textSnapshot: String(text||'')
+    };
+  }
+  function shouldTriggerAutoProofNow(text){
+    if(!S.cfg || !S.cfg.autoProofOn) return false;
+    if(X.readonly || isAiPausedToday() || aiState.running || _apRunning) return false;
+    if(!S.chId || _apBase.chId !== S.chId) return false;
+    if(mirrorState && mirrorState.composing) return false;
+    if(String(text||'') === _apBase.textSnapshot) return false;
+    const mode = S.cfg.autoProofMode || 'lines';
+    if(mode === 'lines'){
+      const th = Math.max(1, Number(S.cfg.autoProofLines) || 5);
+      return Math.abs(apCountLines(text) - _apBase.lines) >= th;
+    }
+    if(mode === 'time'){
+      const min = Math.max(1, Number(S.cfg.autoProofMinutes) || 3);
+      return (Date.now() - _apBase.at) >= min * 60000;
+    }
+    if(mode === 'ratio'){
+      const pct = Math.max(1, Number(S.cfg.autoProofRatioPct) || 20);
+      const curC = cn(text);
+      const baseC = Math.max(50, _apBase.chars);
+      return (Math.abs(curC - _apBase.chars) / baseC) * 100 >= pct;
+    }
+    return false;
+  }
+  async function runAutoProofQuiet(force){
+    if(_apRunning || aiState.running) return false;
+    if(!S.cfg || !S.cfg.autoProofOn || X.readonly || isAiPausedToday()) return false;
+    if(currentView() !== 'edit' || !S.chId || !S.chapters[S.chId]) return false;
+    const text = (ed && ed.value) || '';
+    if(!force && !shouldTriggerAutoProofNow(text)) return false;
+    const sentences = splitChapterSentences(text);
+    if(!sentences.length) return false;
+    // B3：若今天已超预算且未点过继续用，自主提醒不额外扣费弹窗打扰，静默跳过
+    const lim = (S.cfg && S.cfg.dailyBudget!=null) ? Number(S.cfg.dailyBudget) : 0;
+    if(lim > 0 && S.cfg.budgetAckYmd !== todayYmdUtc8(Date.now())){
+      try{
+        const led = await bridgeCall('aiLedger', { limit: 1 });
+        if((Number(led && led.todayCost) || 0) >= lim) return false;
+      }catch(e){}
+    }
+
+    _apRunning = true;
+    const targetChId = S.chId;
+    const reqId = 'ap_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
+    try{
+      const curCh = S.chapters[targetChId] || {};
+      const prevSumArr = buildPrevSummariesForChapter(curCh.bookId || S.bookId || '', Number(curCh.seq) || 0);
+      const res = await bridgeCall('aiCheck', {
+        reqId: reqId,
+        chapterId: targetChId,
+        text: text,
+        sentences: sentences.map(function(x){ return { p:x.p, s:x.s, text:x.text }; }),
+        round: 1,
+        seen: [],
+        prevSummaries: prevSumArr,
+        summaryCount: (S.cfg && S.cfg.summaryCount) || 5,
+        summaryMaxChars: (S.cfg && S.cfg.summaryMaxChars) || 1500,
+        dev: devCheckPayload()
+      });
+      resetAutoProofBaseline(targetChId, text);
+      if(!res || !res.ok){
+        devLog('B7_AUTO_PROOF', 'skip-err kind=' + ((res&&res.errKind)||'err'), 'W');
+        return false;
+      }
+      const list = Array.isArray(res.issues) ? res.issues : [];
+      devLog('B7_AUTO_PROOF', 'done issues=' + list.length + ' mode=' + (S.cfg.autoProofMode||'lines'), 'I');
+      if(list.length && S.chId === targetChId && currentView() === 'edit'){
+        aiState.open = true;
+        aiState.running = false;
+        aiState.chId = targetChId;
+        aiState.text = ed.value || text;
+        aiState.sentences = splitChapterSentences(aiState.text);
+        aiState.issues = list.slice(0, devGet('maxIssues'));
+        aiState.selectedIdx = -1;
+        aiState.error = null;
+        aiState.hlText = null; aiState.hlIdx = -1; aiState.hlRange = null;
+        renderAiDrawer();
+        toast('AI 自主提醒：发现 ' + aiState.issues.length + ' 处疑似问题（未改正文）');
+      }
+      return true;
+    }catch(e){
+      devLog('B7_AUTO_PROOF', 'ex ' + String((e&&e.message)||e).slice(0,60), 'W');
+      return false;
+    }finally{
+      _apRunning = false;
+    }
+  }
+  function scheduleAutoProofCheck(){
+    if(!S.cfg || !S.cfg.autoProofOn) return;
+    clearTimeout(_apTimer);
+    const delay = (S.cfg.autoProofMode==='time') ? Math.min(AUTO_PROOF_DEBOUNCE_MS, 2500) : AUTO_PROOF_DEBOUNCE_MS;
+    _apTimer = setTimeout(function(){ runAutoProofQuiet(false); }, delay);
+  }
+  setInterval(function(){
+    if(S.cfg && S.cfg.autoProofOn && S.cfg.autoProofMode==='time' && currentView()==='edit'){
+      runAutoProofQuiet(false);
+    }
+  }, 15000);
+
   // ---------------- v2.0.12 B5：记忆编辑器快照与回滚（上限 20 份，不碰正文，写回失败回退） ----------------
   const MEM_HISTORY_KEEP = 20;
   let memCommitted = null;   // 最近一次已落盘的 { categories, items, threads } 克隆
@@ -9601,7 +9776,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.13', versionCode:20013 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.14', versionCode:20014 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;
