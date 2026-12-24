@@ -98,7 +98,7 @@ public final class SafWorkspaceHelper {
                 out.put("connected", isConnected(ctx));
                 out.put("label", getTreeLabel(ctx));
                 out.put("restrictedRoot", true);
-                out.put("msg", "系统限制不能直接授权「下载(Download)」或存储根目录，请在其中新建或选择一个子文件夹（如 Download/写作台）");
+                out.put("msg", "系统限制不能直接授权「下载(Download)」或存储根目录，请在其中新建或选择一个子文件夹（如 Download/码字台）");
                 return out;
             }
 

@@ -58,7 +58,7 @@ public final class WriterAiService {
     public static final int READ_CHAPTER_MAX_CHARS = 8000;
 
     public static final String CHAT_SYSTEM_PROMPT =
-            "你是写作台里的 AI 创作助手。\n" +
+            "你是码字台里的 AI 创作助手。\n" +
             "当前仅提供三个严格只读工具，如需要查阅用户的小说内容，请单独输出一行工具指令（不要加多余文字）：\n" +
             "1) [[tool: list_books {}]]  —— 列出书架上的书名和章数\n" +
             "2) [[tool: list_chapters {\"book\":\"书名\",\"from\":1,\"count\":50}]]  —— 列出章节目录（最多50条）\n" +

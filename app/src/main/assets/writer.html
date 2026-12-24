@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f5ecd9">
 <meta name="color-scheme" content="light">
-<title>写作台</title>
+<title>码字台</title>
 <style>
   :root{
     --bg:#f5ecd9; --fg:#2b2620; --bar:#faf4e7; --bd:rgba(0,0,0,.12);
@@ -44,11 +44,27 @@
     button{padding:6px 10px}
   }
   main{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-start;overflow:auto}
-  #ed{flex:1;width:100%;max-width:var(--mw);height:100%;margin:0 auto;
-    padding:18px max(16px,env(safe-area-inset-right)) max(140px,38vh) max(16px,env(safe-area-inset-left));border:none;outline:none;resize:none;
-    overflow-y:auto;scroll-padding-bottom:84px;
-    background:transparent;color:var(--fg);
-    font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em}
+  /* 镜像层：textarea 负责输入，这层负责显示；两层共用同一份盒模型与字体属性 */
+  .ed-wrap{position:relative;flex:1;min-height:0;width:100%;max-width:var(--mw);height:100%;margin:0 auto;overflow:hidden}
+  .ed-layer{position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;margin:0;border:0;
+    padding:18px max(16px,env(safe-area-inset-right)) var(--ed-pad-b,max(140px,38vh)) max(16px,env(safe-area-inset-left));
+    font-family:var(--ff);font-size:var(--fs);line-height:var(--lh);letter-spacing:.02em;word-spacing:normal;
+    text-indent:0;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:8}
+  .ed-mirror{z-index:1;overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;
+    color:var(--fg);will-change:transform}
+  .ed-mirror .ed-p{margin:0;padding:0}
+  .ed-mirror .ed-sp{overflow:hidden;pointer-events:none}
+  .ed-mirror .hl{color:#D93025;text-decoration:underline wavy #D93025 1px;text-underline-offset:3px}
+  .ed-mirror.plain-hl .hl{text-decoration:none}
+  .ed-input{z-index:2;resize:none;outline:none;background:transparent;color:transparent;caret-color:#2b2b2b;
+    overflow-y:auto;overflow-x:hidden;scroll-padding-bottom:84px;
+    scrollbar-width:none;-ms-overflow-style:none;-webkit-appearance:none}
+  .ed-input::-webkit-scrollbar{width:0;height:0;display:none}
+  .ed-input::selection{background:rgba(45,120,255,.28)}
+  .ed-input::-moz-selection{background:rgba(45,120,255,.28)}
+  .ed-input::placeholder{color:var(--sub);opacity:.55}
+  .ed-measure{position:absolute!important;left:-99999px!important;top:0!important;height:auto!important;
+    visibility:hidden;pointer-events:none;transform:none!important}
   .list{width:100%;max-width:var(--mw);margin:0 auto;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
   #v-shelf .list,#v-book .list{max-width:none;margin:0}
   .titlewrap{width:100%;max-width:var(--mw);margin:0 auto;padding:10px max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left));flex:none}
@@ -257,7 +273,10 @@
       <input id="chTitle" placeholder="章节标题">
       <div class="rule"></div>
     </div>
-    <textarea id="ed" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="在这里写……"></textarea>
+    <div id="edWrap" class="ed-wrap">
+      <div id="edMirror" class="ed-layer ed-mirror" aria-hidden="true"></div>
+      <textarea id="ed" class="ed-layer ed-input" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="在这里写……"></textarea>
+    </div>
   </main>
   <div class="ai-drawer" id="aiDrawer"></div>
 </div>
@@ -318,6 +337,217 @@
   const chatSideMaskEl=$('#chatSideMask'), chatSideListEl=$('#chatSideList');
   const tabBarEl=$('#tabBar'), tabShelfBtn=$('#tabShelf'), tabChatBtn=$('#tabChat');
   const bookTitleIn=$('#bookTitle'), ed=$('#ed'), statEl=$('#stat'), shelfStat=$('#shelfStat');
+  const edWrapEl=$('#edWrap'), edMirrorEl=$('#edMirror');
+
+  // ---------------- 编辑器镜像层（textarea 负责输入，镜像层负责显示） ----------------
+  // 硬约束：红字只存在于 #edMirror 的 <span class="hl"> 里，#ed.value 永远是纯正文，
+  // 所以红字进不了字数统计、导出、备份、撤销栈。
+  const MIRROR_VIRTUAL_CHARS=20000;   // 超过这个字数改走窗口渲染
+  const MIRROR_WINDOW_PAD=20;         // 可视区前后各多渲染 20 段
+  const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null};
+
+  function mirrorSplitLines(text){
+    const out=[]; let pos=0;
+    while(true){
+      const nl=text.indexOf('\n',pos);
+      if(nl<0){ out.push({start:pos,end:text.length,text:text.slice(pos)}); break; }
+      out.push({start:pos,end:nl,text:text.slice(pos,nl)});
+      pos=nl+1;
+      if(pos>text.length) break;
+    }
+    return out;
+  }
+
+  function mirrorRanges(){
+    if(mirrorState.composing) return [];
+    if(!aiState || !aiState.open || !Array.isArray(aiState.issues) || !aiState.issues.length) return [];
+    const raw=[];
+    for(let i=0;i<aiState.issues.length;i++){
+      try{
+        const sp=locateSentenceOffset(aiState.issues[i]);
+        if(sp && sp.end>sp.start) raw.push({start:sp.start,end:sp.end});
+      }catch(e){}
+    }
+    raw.sort(function(a,b){ return a.start-b.start || a.end-b.end; });
+    const out=[];
+    for(let i=0;i<raw.length;i++){
+      const cur=raw[i], last=out[out.length-1];
+      if(last && cur.start<=last.end) last.end=Math.max(last.end,cur.end);
+      else out.push({start:cur.start,end:cur.end});
+    }
+    return out;
+  }
+
+  function mirrorLineHtml(line,ranges,text){
+    let html='', pos=line.start;
+    for(let i=0;i<ranges.length;i++){
+      const r=ranges[i];
+      if(r.end<=line.start) continue;
+      if(r.start>=line.end) break;
+      const b=Math.min(r.end,line.end);
+      if(b<=pos) continue;
+      const from=Math.max(r.start,line.start,pos);
+      if(from>pos) html+=esc(text.slice(pos,from));
+      html+='<span class="hl">'+esc(text.slice(from,b))+'</span>';
+      pos=b;
+    }
+    if(pos<line.end) html+=esc(text.slice(pos,line.end));
+    return html;
+  }
+
+  function mirrorSyncScroll(){
+    try{ if(edMirrorEl) edMirrorEl.style.transform='translateY('+(-(ed.scrollTop||0))+'px)'; }catch(e){}
+  }
+
+  function mirrorCanMeasure(){
+    return !!(ed && edMirrorEl && typeof edMirrorEl.getBoundingClientRect==='function' && ed.clientWidth>0);
+  }
+
+  function mirrorMeasureBox(){
+    if(mirrorState.measBox && mirrorState.measBox.parentNode) return mirrorState.measBox;
+    const box=document.createElement('div');
+    box.className='ed-layer ed-measure';
+    document.body.appendChild(box);
+    mirrorState.measBox=box;
+    return box;
+  }
+
+  function mirrorMeasureAll(lines){
+    const box=mirrorMeasureBox();
+    box.style.width=(ed.offsetWidth||ed.clientWidth)+'px';
+    box.innerHTML='';
+    const els=[];
+    for(let i=0;i<lines.length;i++){
+      const d=document.createElement('div');
+      d.className='ed-p';
+      if(lines[i].text) d.textContent=lines[i].text;
+      else d.appendChild(document.createElement('br'));
+      box.appendChild(d);
+      els.push(d);
+    }
+    const hs=new Array(els.length);
+    for(let i=0;i<els.length;i++){
+      const r=els[i].getBoundingClientRect();
+      hs[i]=r?r.height:0;
+    }
+    box.innerHTML='';
+    return hs;
+  }
+
+  function mirrorMeasureOne(txt){
+    const box=mirrorMeasureBox();
+    box.style.width=(ed.offsetWidth||ed.clientWidth)+'px';
+    box.innerHTML='';
+    const d=document.createElement('div');
+    d.className='ed-p';
+    if(txt) d.textContent=txt;
+    else d.appendChild(document.createElement('br'));
+    box.appendChild(d);
+    const r=d.getBoundingClientRect();
+    box.innerHTML='';
+    return r?r.height:0;
+  }
+
+  function mirrorFindIndex(tops,y){
+    let lo=0, hi=tops.length-1, ans=0;
+    while(lo<=hi){
+      const mid=(lo+hi)>>1;
+      if(tops[mid]<=y){ ans=mid; lo=mid+1; } else { hi=mid-1; }
+    }
+    return ans;
+  }
+
+  function mirrorRenderFull(lines,ranges,text){
+    let html='';
+    for(let i=0;i<lines.length;i++){
+      const inner=mirrorLineHtml(lines[i],ranges,text);
+      html+='<div class="ed-p">'+(inner||'<br>')+'</div>';
+    }
+    edMirrorEl.innerHTML=html||'<div class="ed-p"><br></div>';
+    mirrorState.mode='full';
+    mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[];
+    mirrorSyncScroll();
+  }
+
+  function mirrorRenderVirtual(lines,ranges,text){
+    const wkey=(ed.offsetWidth||ed.clientWidth)+'|'+S.cfg.fs+'|'+S.cfg.lh+'|'+S.cfg.mw+'|'+S.cfg.font;
+    let hs=mirrorState.heights, texts=mirrorState.texts;
+    let needAll=(mirrorState.widthKey!==wkey)||hs.length!==lines.length;
+    if(!needAll){
+      const changed=[];
+      for(let i=0;i<lines.length;i++){ if(texts[i]!==lines[i].text) changed.push(i); }
+      if(changed.length>8) needAll=true;
+      else if(changed.length){
+        for(let k=0;k<changed.length;k++){
+          const i=changed[k];
+          hs[i]=mirrorMeasureOne(lines[i].text);
+          texts[i]=lines[i].text;
+        }
+      }
+    }
+    if(needAll){
+      hs=mirrorMeasureAll(lines);
+      texts=new Array(lines.length);
+      for(let i=0;i<lines.length;i++) texts[i]=lines[i].text;
+      mirrorState.widthKey=wkey;
+    }
+    const tops=new Array(lines.length);
+    let acc=0;
+    for(let i=0;i<lines.length;i++){ tops[i]=acc; acc+=hs[i]; }
+    const st=ed.scrollTop||0, vh=ed.clientHeight||0;
+    const i0=mirrorFindIndex(tops,st);
+    const i1=mirrorFindIndex(tops,st+Math.max(vh,1));
+    const a=Math.max(0,i0-MIRROR_WINDOW_PAD);
+    const b=Math.min(lines.length-1,i1+MIRROR_WINDOW_PAD);
+    let html='';
+    if(a>0) html+='<div class="ed-sp" style="height:'+tops[a].toFixed(3)+'px"></div>';
+    for(let i=a;i<=b;i++){
+      const inner=mirrorLineHtml(lines[i],ranges,text);
+      html+='<div class="ed-p">'+(inner||'<br>')+'</div>';
+    }
+    const rest=acc-tops[b]-hs[b];
+    if(rest>0.01) html+='<div class="ed-sp" style="height:'+rest.toFixed(3)+'px"></div>';
+    edMirrorEl.innerHTML=html;
+    mirrorState.mode='virtual';
+    mirrorState.heights=hs; mirrorState.texts=texts; mirrorState.tops=tops; mirrorState.totalH=acc;
+    mirrorSyncScroll();
+  }
+
+  function mirrorRenderNow(){
+    if(!ed||!edMirrorEl) return;
+    try{
+      if(!vEdit || !vEdit.classList.contains('on')) return;
+      const text=ed.value||'';
+      const lines=mirrorSplitLines(text);
+      const ranges=mirrorRanges();
+      if(text.length>MIRROR_VIRTUAL_CHARS && mirrorCanMeasure()){
+        mirrorRenderVirtual(lines,ranges,text);
+      }else{
+        mirrorRenderFull(lines,ranges,text);
+      }
+    }catch(e){}
+  }
+
+  function mirrorSchedule(){
+    if(mirrorState.rafId) return;
+    const run=function(){ mirrorState.rafId=0; mirrorRenderNow(); };
+    if(typeof requestAnimationFrame==='function'){ mirrorState.rafId=requestAnimationFrame(run); }
+    else { mirrorState.rafId=setTimeout(run,16); }
+  }
+
+  function mirrorReset(){
+    mirrorState.widthKey=''; mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[]; mirrorState.totalH=0;
+    mirrorSchedule();
+  }
+
+  function mirrorSetPadBottom(px){
+    try{
+      const v=(Number(px)>0)?(Math.round(Number(px))+'px'):'';
+      document.documentElement.style.setProperty('--ed-pad-b', v||'max(140px,38vh)');
+    }catch(e){}
+  }
+
+
 
   // ---------------- 存储适配层（文件后端桥，v1.2.6 分片懒加载 + 只读保护） ----------------
   const X = {
@@ -681,7 +911,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:0, autoBackup:true };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave' };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -838,6 +1068,8 @@
     r.setProperty('--ff',FONTS[S.cfg.font]||FONTS.system);
     const meta=document.querySelector('meta[name=theme-color]');
     if(meta) meta.setAttribute('content',t.bg);
+    if(edMirrorEl) edMirrorEl.classList.toggle('plain-hl', S.cfg.hl==='plain');
+    mirrorReset();
   }
   async function saveCfg(){ if(guardReadonly()) return; try{ await sPut('meta',{k:'cfg',v:S.cfg}); }catch(e){} }
 
@@ -999,6 +1231,7 @@
     try{ ed.setSelectionRange(s.length, s.length); }catch(e){}
     const c=S.chapters[S.chId]; if(c){ c.content = s; }
     programmatic = false;
+    mirrorReset();
     scheduleSave();
     renderEditStat(' · 未保存');
   }
@@ -1262,6 +1495,7 @@
     $('#btnFinal').classList.toggle('ghost', c.status==='done');
     renderEditStat();
     show(vEdit);
+    mirrorReset();
     captureEditCtx();
     loadHist(id);
     if(indentFixed){
@@ -1542,7 +1776,7 @@
       renderWsBar();
       if(S.bookId) renderBook();
       if(r && r.restrictedRoot){
-        showAlertDialog('请选子文件夹', r.msg || '系统限制不能直接授权「下载(Download)」或存储根目录，请在其中新建并选择一个子文件夹（如 Download/写作台）。', '知道了');
+        showAlertDialog('请选子文件夹', r.msg || '系统限制不能直接授权「下载(Download)」或存储根目录，请在其中新建并选择一个子文件夹（如 Download/码字台）。', '知道了');
         return false;
       }
       if(X.wsConnected){
@@ -2638,7 +2872,7 @@
     const card=document.createElement('div'); card.className='modal-card';
     card.innerHTML=
       '<h3>旧数据迁移引导</h3>'+
-      '<p><b>第一步：</b>请先在旧浏览器打开「写作台」点击「备份」导出 .json 文件，切勿清理浏览器缓存或卸载旧入口。</p>'+
+      '<p><b>第一步：</b>请先在旧浏览器打开「码字台」点击「备份」导出 .json 文件，切勿清理浏览器缓存或卸载旧入口。</p>'+
       '<p class="hint">第二步：点击下面按钮选择刚导出的备份 .json（支持带 UTF-8 BOM 的旧备份）。采用追加合并，不覆盖当前书库。</p>'+
       '<div class="btns">'+
         '<button class="pri" id="migPickBtn">选择旧备份 .json 导入</button>'+
@@ -2822,6 +3056,9 @@
         '<div class="set-row"><label>字体</label><select id="pFf">'+
           '<option value="system">系统黑体</option><option value="serif">宋体</option><option value="mono">等宽</option>'+
         '</select></div>'+
+        '<div class="set-row"><label>错处样式</label><select id="pHl">'+
+          '<option value="wave">红字 + 波浪线</option><option value="plain">只红字</option>'+
+        '</select></div>'+
         '<div class="set-row"><span id="setIconNote" style="flex:1;color:var(--sub);font-size:13.5px">应用图标：当前为图标 A（不可切换）</span></div>'+
       '</div></div>'+
 
@@ -2833,7 +3070,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.4（10304）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.5（10305）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>';
 
@@ -3042,6 +3279,11 @@
     lh.value=Math.round(S.cfg.lh*10); setBodyEl.querySelector('#pLhv').textContent=S.cfg.lh.toFixed(1);
     mw.value=S.cfg.mw; setBodyEl.querySelector('#pMwv').textContent=S.cfg.mw;
     ffsl.value=S.cfg.font;
+    const hlSel=setBodyEl.querySelector('#pHl');
+    if(hlSel){
+      hlSel.value=(S.cfg.hl==='plain'?'plain':'wave');
+      hlSel.addEventListener('change',function(){ S.cfg.hl=this.value; applyCfg(); saveCfg(); });
+    }
     THEMES.forEach(function(t){
       const i=document.createElement('i');
       i.dataset.id=t.id; i.style.background=t.bg;
@@ -3285,6 +3527,7 @@
     try{ ed.focus(); ed.setSelectionRange(start + textToInsert.length, start + textToInsert.length); }catch(e){}
     programmatic = false;
     ch.content = nextBody;
+    mirrorReset();
     scheduleSave();
     renderEditStat(' · 未保存');
     ensureCaretVisible();
@@ -3490,7 +3733,8 @@
   function closeAiDrawer(){
     aiState.open = false;
     if(aiDrawerEl){ aiDrawerEl.classList.remove('on'); aiDrawerEl.innerHTML = ''; }
-    if(ed) ed.style.paddingBottom = '';
+    mirrorSetPadBottom(0);
+    mirrorSchedule();
   }
 
   function locateSentenceOffset(issue){
@@ -3600,9 +3844,10 @@
       detailHtml+
       footHtml;
 
-    if(ed && aiDrawerEl){
-      ed.style.paddingBottom = ((aiDrawerEl.offsetHeight || 220) + 24) + 'px';
+    if(aiDrawerEl){
+      mirrorSetPadBottom(((aiDrawerEl.offsetHeight || 220) + 24));
     }
+    mirrorSchedule();
 
     const btnCfgTop = aiDrawerEl.querySelector('#btnAiCfgTop');
     if(btnCfgTop) btnCfgTop.addEventListener('click', function(){ openAiSettings(); });
@@ -3963,6 +4208,7 @@
       const a=ed.selectionStart, b=ed.selectionEnd;
       ed.setRangeText('\n\u3000\u3000',a,b,'end');
       pushHist(snap);
+      mirrorSchedule();
       scheduleSave();
       renderEditStat(' · 未保存');
       if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
@@ -3973,6 +4219,7 @@
   ed.addEventListener('input',function(){
     if(programmatic) return;
     captureEditCtx();
+    mirrorSchedule();
     if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
     scheduleSave();
     if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
@@ -3986,9 +4233,27 @@
     setTimeout(ensureCaretVisible, 80);
     setTimeout(ensureCaretVisible, 280);
   });
-  window.addEventListener('resize',function(){ setTimeout(ensureCaretVisible, 40); });
+  ed.addEventListener('scroll',function(){
+    if(mirrorState.scrollRaf) return;
+    const run=function(){
+      mirrorState.scrollRaf=0;
+      mirrorSyncScroll();
+      if(mirrorState.mode==='virtual') mirrorSchedule();
+    };
+    if(typeof requestAnimationFrame==='function'){ mirrorState.scrollRaf=requestAnimationFrame(run); }
+    else { mirrorState.scrollRaf=setTimeout(run,16); }
+  });
+  ed.addEventListener('compositionstart',function(){
+    mirrorState.composing=true;
+    mirrorSchedule();
+  });
+  ed.addEventListener('compositionend',function(){
+    mirrorState.composing=false;
+    mirrorSchedule();
+  });
+  window.addEventListener('resize',function(){ mirrorReset(); setTimeout(ensureCaretVisible, 40); });
   if(window.visualViewport && window.visualViewport.addEventListener){
-    window.visualViewport.addEventListener('resize',function(){ setTimeout(ensureCaretVisible, 40); });
+    window.visualViewport.addEventListener('resize',function(){ mirrorReset(); setTimeout(ensureCaretVisible, 40); });
   }
   window.addEventListener('popstate',function(){
     navDepth=Math.max(0,navDepth-1);

@@ -40,7 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 写作台 Android WebView 壳（包名固定 io.github.mcank845.writer）。
+ * 码字台 Android WebView 壳（包名固定 io.github.mcank845.writer）。
  * 负责：
  * - 平台适配（关闭 force-dark、edge-to-edge/IME 内边距、单层返回键分发、原生横屏锁定、冷启动占位）
  * - 进程内串行文件存储队列（index.json + chapters/<id>.json + 原子写）
@@ -143,7 +143,7 @@ public final class MainActivity extends Activity {
         ));
 
         splashOverlay = new TextView(this);
-        splashOverlay.setText("写作台");
+        splashOverlay.setText("码字台");
         splashOverlay.setTextSize(18f);
         splashOverlay.setTextColor(Color.parseColor("#8A7F6D"));
         splashOverlay.setBackgroundColor(Color.parseColor("#F5ECD9"));
@@ -257,7 +257,7 @@ public final class MainActivity extends Activity {
                     finish();
                 } else {
                     lastBackPressMs = now;
-                    Toast.makeText(this, "再按一次退出写作台", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "再按一次退出码字台", Toast.LENGTH_SHORT).show();
                 }
             }
         });

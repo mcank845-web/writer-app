@@ -22,7 +22,7 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:icon="@mipmap/ic_writer_a"
-        android:label="写作台"
+        android:label="码字台"
         android:supportsRtl="true"
         android:theme="@style/WriterTheme"
         android:usesCleartextTraffic="true">
@@ -31,7 +31,7 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
             android:exported="true"
             android:icon="@mipmap/ic_writer_a"
-            android:label="写作台"
+            android:label="码字台"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
