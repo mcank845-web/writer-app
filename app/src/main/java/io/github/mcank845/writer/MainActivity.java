@@ -98,6 +98,8 @@ public final class MainActivity extends Activity {
         lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
         currentOrientation = getResources().getConfiguration().orientation;
         store = new WriterFileStore(dataRoot);
+        // v1.4.17 H1：设定/伏笔目录不在 writer_data/ 里，单独注入给存储层，备份时才读得到
+        store.setMemoryDir(new File(getFilesDir(), "memory"));
         aiService = new WriterAiService(getFilesDir(), dataRoot);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

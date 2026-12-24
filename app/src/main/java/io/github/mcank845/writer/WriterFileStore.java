@@ -51,6 +51,8 @@ public final class WriterFileStore {
     private final File snapshotsDir;
     /** v1.4.0 P0-2：插图独立目录，章节 JSON 里只有引用标记，绝不塞图片本体。 */
     private final File imagesDir;
+    /** v1.4.17 H1：设定/伏笔目录（files/memory/），由 MainActivity 注入；备份时按原始文本读出。 */
+    private File memoryDir = null;
 
     private JSONObject indexState;
     private boolean readonly = false;
@@ -2602,6 +2604,42 @@ public final class WriterFileStore {
         AtomicFileOps.deleteWithBak(pendingFile);
     }
 
+    /**
+     * v1.4.17 H1：指定设定/伏笔目录（files/memory/）。
+     * 这三个文件不在 index.json 的数据根里（它们是 files/memory/ 下的独立文件），
+     * 所以由 MainActivity 显式注入，备份时才读得到。
+     */
+    public void setMemoryDir(File dir) {
+        this.memoryDir = dir;
+    }
+
+    /**
+     * v1.4.17 H1：读取记忆文件的原始文本。
+     * categories 是 JSON 数组文本，items/threads 是一行一条 JSON 的文本。
+     * 刻意返回「原始文本」而不是解析后的数组 —— 导入端要按同样的行格式合并，
+     * 一旦在这里改成数组再序列化，格式就变了，导入会对不上。
+     */
+    public String readMemoryRaw(String name) {
+        if (memoryDir == null || name == null) return "";
+        File f;
+        if ("categories".equals(name)) {
+            f = new File(memoryDir, "categories.json");
+        } else if ("items".equals(name)) {
+            f = new File(memoryDir, "items.jsonl");
+        } else if ("threads".equals(name)) {
+            f = new File(memoryDir, "threads.jsonl");
+        } else {
+            return "";
+        }
+        try {
+            if (!f.exists() || !f.isFile()) return "";
+            String text = new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8);
+            return AtomicFileOps.stripUtf8Bom(text);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     public synchronized String buildDailyBackupJson(long nowMs) throws JSONException {
         JSONObject out = new JSONObject();
         out.put("app", "写作台");
@@ -2615,6 +2653,12 @@ public final class WriterFileStore {
         if (meta != null && meta.has("cfg")) {
             out.put("cfg", meta.opt("cfg"));
         }
+        // v1.4.17 H1：设定与伏笔一起进备份（原始文本，格式与 files/memory/ 一致）
+        JSONObject mem = new JSONObject();
+        mem.put("categories", readMemoryRaw("categories"));
+        mem.put("items", readMemoryRaw("items"));
+        mem.put("threads", readMemoryRaw("threads"));
+        out.put("memory", mem);
         return chs.length() > 1000 ? out.toString() : out.toString(1);
     }
 
