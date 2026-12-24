@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -98,8 +99,6 @@ public final class MainActivity extends Activity {
         lastCrashSummary = AtomicFileOps.consumeLastCrashSummary(dataRoot);
         currentOrientation = getResources().getConfiguration().orientation;
         store = new WriterFileStore(dataRoot);
-        // v1.4.17 H1：设定/伏笔目录不在 writer_data/ 里，单独注入给存储层，备份时才读得到
-        store.setMemoryDir(new File(getFilesDir(), "memory"));
         aiService = new WriterAiService(getFilesDir(), dataRoot);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -343,11 +342,21 @@ public final class MainActivity extends Activity {
         if (webView != null) {
             webView.evaluateJavascript("window.__writerFlushOnPause && window.__writerFlushOnPause()", null);
         }
+        // v2.0.1-developer：切后台时把攒在内存里的诊断日志强 flush（含 fsync），保证不丢现场
+        try {
+            AtomicFileOps.flushWarnLogSync(new File(getFilesDir(), "writer_data"));
+        } catch (Throwable ignored) {
+        }
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        // v2.0.1-developer：退出前再强 flush 一次（进程被回收前的最后一次机会）
+        try {
+            AtomicFileOps.flushWarnLogSync(new File(getFilesDir(), "writer_data"));
+        } catch (Throwable ignored) {
+        }
         if (webView != null) {
             webView.removeJavascriptInterface("WriterNative");
             webView.destroy();
@@ -755,26 +764,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /**
-     * v1.4.20 H4：组装备份 JSON。
-     * · 设定与伏笔：按设置页「包含设定与伏笔」开关（默认开）；
-     * · API Key：按设置页「包含 API Key」开关（默认关）。开关关着时 JSON 里绝不会有 key。
-     */
-    private String buildBackupJsonWithOptions() throws org.json.JSONException {
-        String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
-        JSONObject cfg = store.getCfgObject();
-        boolean withKey = (cfg != null) && cfg.optBoolean("backupWithKey", false);
-        if (!withKey) return jsonText;
-        JSONObject ai = aiService.aiBackupPayload();
-        if (ai == null) return jsonText;
-        if (ai.optString("key", "").isEmpty()) return jsonText;
-        JSONObject out = new JSONObject(jsonText);
-        out.put("ai", ai);
-        org.json.JSONArray chs = out.optJSONArray("chapters");
-        int n = (chs == null) ? 0 : chs.length();
-        return n > 1000 ? out.toString() : out.toString(1);
-    }
-
     private void handleDownloadExport(int reqId, String name, String mime, byte[] bytes) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -1105,7 +1094,7 @@ public final class MainActivity extends Activity {
                         }
                         case "backupDownload": {
                             String name = p.optString("name", "码字库备份.json");
-                            String jsonText = buildBackupJsonWithOptions();
+                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
                             byte[] bytes = jsonText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                             handleDownloadExport(reqId, name, "application/json", bytes);
                             break;
@@ -1241,7 +1230,7 @@ public final class MainActivity extends Activity {
                                 sendJsResult(reqId, true, out);
                                 break;
                             }
-                            String jsonText = buildBackupJsonWithOptions();
+                            String jsonText = store.buildDailyBackupJson(System.currentTimeMillis());
                             JSONObject wRes = SafWorkspaceHelper.writeWorkspaceTextFile(
                                     MainActivity.this,
                                     SafWorkspaceHelper.BACKUP_SUBDIR,
@@ -1361,6 +1350,8 @@ public final class MainActivity extends Activity {
                             break;
                         }
                         case "readLogs": {
+                            // v2.0.1-developer：先把内存里攒的日志落盘，保证「查看日志」看到最新行
+                            AtomicFileOps.flushWarnLog(new File(getFilesDir(), "writer_data"));
                             sendJsResult(reqId, true, readAppLogs());
                             break;
                         }
@@ -1375,6 +1366,37 @@ public final class MainActivity extends Activity {
                             JSONObject ok = new JSONObject();
                             ok.put("ok", true);
                             sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "logEvent": {
+                            // v2.0.1-developer：前端埋点统一入口（JS 侧已按红线裁好，只带结构性信息）
+                            String tag = p.optString("tag", "EV");
+                            String line = p.optString("line", "");
+                            AtomicFileOps.writeWarnLog(
+                                    new File(getFilesDir(), "writer_data"),
+                                    tag,
+                                    line
+                            );
+                            JSONObject ok = new JSONObject();
+                            ok.put("ok", true);
+                            sendJsResult(reqId, true, ok);
+                            break;
+                        }
+                        case "saveLogs": {
+                            // v2.0.1-developer：「下载日志」——设备信息 + 各日志文件，落进 Download
+                            AtomicFileOps.flushWarnLogSync(new File(getFilesDir(), "writer_data"));
+                            JSONObject res;
+                            try {
+                                res = writeLogsToDownload();
+                            } catch (Throwable t) {
+                                res = new JSONObject();
+                                try {
+                                    res.put("ok", false);
+                                    res.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                                } catch (Exception ignored) {
+                                }
+                            }
+                            sendJsResult(reqId, true, res);
                             break;
                         }
                         default:
@@ -1420,6 +1442,11 @@ public final class MainActivity extends Activity {
             }
             out.put("ok", true);
             out.put("files", filesArr);
+            // v2.0.1-developer：日志里带上设备信息，方便对着真机现场判断机型/WebView 差异
+            try {
+                out.put("device", buildDeviceInfo());
+            } catch (Throwable ignored) {
+            }
         } catch (Exception e) {
             try {
                 out.put("ok", false);
@@ -1428,6 +1455,94 @@ public final class MainActivity extends Activity {
             }
         }
         return out;
+    }
+
+    /** v2.0.1-developer：设备 / 系统 / WebView / 应用版本信息（不含任何用户内容）。 */
+    private JSONObject buildDeviceInfo() {
+        JSONObject dev = new JSONObject();
+        try {
+            dev.put("model", Build.MODEL == null ? "-" : Build.MODEL);
+            dev.put("manufacturer", Build.MANUFACTURER == null ? "-" : Build.MANUFACTURER);
+            dev.put("brand", Build.BRAND == null ? "-" : Build.BRAND);
+            dev.put("android", Build.VERSION.RELEASE == null ? "-" : Build.VERSION.RELEASE);
+            dev.put("sdk", Build.VERSION.SDK_INT);
+            dev.put("securityPatch", Build.VERSION.SECURITY_PATCH == null ? "-" : Build.VERSION.SECURITY_PATCH);
+        } catch (Throwable ignored) {
+        }
+        try {
+            PackageInfo wv = WebView.getCurrentWebViewPackage();
+            if (wv != null) dev.put("webview", wv.versionName == null ? "-" : wv.versionName);
+        } catch (Throwable ignored) {
+        }
+        try {
+            PackageInfo self = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (self != null) {
+                dev.put("appVersionName", self.versionName == null ? "-" : self.versionName);
+                long code = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                        ? self.getLongVersionCode()
+                        : (long) self.versionCode;
+                dev.put("appVersionCode", code);
+                dev.put("appPackage", getPackageName());
+            }
+        } catch (Throwable ignored) {
+        }
+        return dev;
+    }
+
+    /** v2.0.1-developer：把「设备信息 + 全部日志文件」拼成一份文本，落进 Download。 */
+    private JSONObject writeLogsToDownload() {
+        JSONObject r = readAppLogs();
+        StringBuilder sb = new StringBuilder(64 * 1024);
+        JSONObject dev = r.optJSONObject("device");
+        sb.append("=== 设备 ===\n");
+        if (dev != null) {
+            sb.append("设备型号      ").append(dev.optString("model", "-")).append('\n');
+            sb.append("厂商 / 品牌   ").append(dev.optString("manufacturer", "-")).append(" / ")
+                    .append(dev.optString("brand", "-")).append('\n');
+            sb.append("Android 版本  ").append(dev.optString("android", "-")).append('\n');
+            sb.append("API Level     ").append(dev.optInt("sdk", 0)).append('\n');
+            sb.append("安全补丁      ").append(dev.optString("securityPatch", "-")).append('\n');
+            sb.append("WebView 版本  ").append(dev.optString("webview", "-")).append('\n');
+            sb.append("应用版本      v").append(dev.optString("appVersionName", "-"))
+                    .append("（").append(dev.optLong("appVersionCode", 0)).append("）\n");
+            sb.append("应用包名      ").append(dev.optString("appPackage", "-")).append('\n');
+        } else {
+            sb.append("(设备信息不可用)\n");
+        }
+        sb.append('\n');
+        JSONArray files = r.optJSONArray("files");
+        if (files != null && files.length() > 0) {
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject f = files.optJSONObject(i);
+                if (f == null) continue;
+                sb.append("=== ").append(f.optString("name", "?"))
+                        .append(" ===\n").append(f.optString("content", "")).append("\n\n");
+            }
+        } else {
+            sb.append("暂无日志文件。\n");
+        }
+        sb.append("=== 说明 ===\n")
+                .append("本文件只含结构性诊断信息（点击的控件 id、输入长度/光标位置、页面切换、转屏尺寸、")
+                .append("关键函数入参出参、异常栈）。不含任何正文内容、完整章节标题、API Key 或 AI 请求体。\n");
+
+        String name = "码字台日志_" + nowStampMinute() + ".log";
+        return SafWorkspaceHelper.exportToDownloads(
+                MainActivity.this,
+                name,
+                "text/plain",
+                sb.toString().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    /** 北京时间 YYYYMMDD_HHMM（给下载日志命名用）。 */
+    private static String nowStampMinute() {
+        try {
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US);
+            sdf.setTimeZone(java.util.TimeZone.getTimeZone("GMT+8"));
+            return sdf.format(new java.util.Date(System.currentTimeMillis()));
+        } catch (Throwable t) {
+            return String.valueOf(System.currentTimeMillis());
+        }
     }
 
     /**

@@ -567,8 +567,6 @@
 <input type="file" id="fileImport" accept=".json" style="display:none">
 <input type="file" id="fileTxt" accept=".txt,text/plain" multiple style="display:none">
 <input type="file" id="fileJson" accept=".json,application/json" multiple style="display:none">
-<!-- v1.4.17 H1：导入「单本设定与伏笔」用的文件选择器 -->
-<input type="file" id="fileMemJson" accept=".json,application/json" style="display:none">
 <div id="toast"></div>
 
 <script>
@@ -671,72 +669,29 @@
     if(h>0){ _blankHKey=key; _blankHVal=h; }
     return h>0?h:(S.cfg.fs*S.cfg.lh);
   }
-  // v1.4.18 H2：imgBlockAt 的结果缓存。
-  // 原来每次转屏、每次光标事件都会把整章的图片块从头扫一遍（日志里 20 秒内重复 30+ 次同参数调用）。
-  // 现在的做法：
-  // · 文本版本签名 = 长度 + 全文 hash。文本一改（长度或 hash 变了）整份缓存立刻作废，绝不会返回过期位置；
-  // · 签名带记忆化：文本没变时直接复用上次的签名（字符串比较比逐字符 hash 便宜几十倍）；
-  // · 一版文本只扫一遍：把「哪些行是图片行、图片块吃到第几行」算成两张表，之后每次调用都是 O(1) 取值；
-  // · 缓存条目上限 200 个图片块，超过就不缓存（直接走老算法），内存有界；
-  // · 不缓存 lines 数组本身（只存两个定长表，不复制正文）。
-  // 返回值与改前完全一致（id/start/last 三个字段、含义不变）。
-  var _imgBlockSig='';
-  var _imgBlockIds=[];        // 行号 -> 图片 id（空串 = 这一行不是图片行）
-  var _imgBlockLast=null;     // 行号 -> 这个图片块吃掉的最后一行
-  var _imgBlockNoCache=false; // 图片块超上限时置真，走老算法
-  var _imgSigText=null, _imgSigVal='';
-  var _imgBlockStats={ calls:0, hits:0, rebuilds:0 };
-  const IMG_BLOCK_CACHE_MAX=200;
-  function imgTextSig(text){
-    if(typeof text!=='string') return '';
-    if(text===_imgSigText) return _imgSigVal;
-    let h=0;
-    for(let i=0;i<text.length;i++) h=(h*31+text.charCodeAt(i))|0;
-    const sig=text.length+'#'+h;
-    _imgSigText=text; _imgSigVal=sig;
-    return sig;
-  }
-  function imgBlockAt(lines,i,sig){
-    const useSig=(typeof sig==='string' && sig!=='');
-    if(!useSig || _imgBlockNoCache){
-      // 没有文本签名的少数调用点：退回改前的算法，行为完全一致
-      const id0=imgIdOfLine(lines[i].text);
-      if(!id0) return null;
-      let j0=i;
-      while(j0+1<lines.length && lines[j0+1].text==='' && (j0-i)<IMG_BLOCK_MAX_FILL) j0++;
-      if(j0>i && j0===lines.length-1) j0--;
-      return { id:id0, start:i, last:j0 };
-    }
-    if(sig!==_imgBlockSig){
-      // 文本版本变了：整份作废，按新文本重算一遍图片行位置表
-      _imgBlockSig=sig;
-      const n=lines.length;
-      const ids=new Array(n), last=new Int32Array(n);
-      let blocks=0;
-      for(let k=0;k<n;k++){
-        const id=imgIdOfLine(lines[k].text);
-        if(id){
-          blocks++;
-          ids[k]=id;
-          let j=k;
-          while(j+1<n && lines[j+1].text==='' && (j-k)<IMG_BLOCK_MAX_FILL) j++;
-          // v1.4.0 F2：图片正下方必须有一行能落光标的真行。
-          // · 空行后面还有正文 → 正文行本身就是可编辑区，盒子照吃满这串空行，图片高度与打字前完全一致（不跳）；
-          // · 这串空行一路顶到文末（后面没有字了）→ 最后一行不并进盒子，它就是图片下方那行可编辑空行。
-          // 两种情形「盒子 + 剩余行」的总高度都等于输入框的行数，所以下面的文字一行都不会移。
-          if(j>k && j===n-1) j--;
-          last[k]=j;
-        } else last[k]=-1;
-      }
-      _imgBlockIds=ids; _imgBlockLast=last;
-      _imgBlockNoCache=(blocks>IMG_BLOCK_CACHE_MAX);
-      _imgBlockStats.rebuilds++;
-    }
-    _imgBlockStats.calls++;
-    const id=_imgBlockIds[i];
+  // v1.4.20 H2：imgBlockAt 结果缓存（文本长度变了整体失效 + key 带标记行内容，双保险）
+  var _imgBlockCache={};
+  var _imgBlockTextLen=-1;
+  function imgBlockAt(lines,i){
+    const id=imgIdOfLine(lines[i].text);
     if(!id) return null;
-    _imgBlockStats.hits++;
-    return { id:id, start:i, last:_imgBlockLast[i] };
+    try{
+      const curLen=(typeof ed!=='undefined'&&ed&&ed.value)?ed.value.length:-1;
+      if(curLen!==_imgBlockTextLen){ _imgBlockCache={}; _imgBlockTextLen=curLen; }
+      const key=lines.length+'|'+i+'|'+lines[i].text;
+      if(_imgBlockCache[key]!==undefined) return _imgBlockCache[key];
+      if(Object.keys(_imgBlockCache).length>200) _imgBlockCache={};
+    }catch(e){}
+    let j=i;
+    while(j+1<lines.length && lines[j+1].text==='' && (j-i)<IMG_BLOCK_MAX_FILL) j++;
+    // v1.4.0 F2：图片正下方必须有一行能落光标的真行。
+    // · 空行后面还有正文 → 正文行本身就是可编辑区，盒子照吃满这串空行，图片高度与打字前完全一致（不跳）；
+    // · 这串空行一路顶到文末（后面没有字了）→ 最后一行不并进盒子，它就是图片下方那行可编辑空行。
+    // 两种情形「盒子 + 剩余行」的总高度都等于输入框的行数，所以下面的文字一行都不会移。
+    if(j>i && j===lines.length-1) j--;
+    const res={ id:id, start:i, last:j };
+    try{ _imgBlockCache[lines.length+'|'+i+'|'+lines[i].text]=res; }catch(e){}
+    return res;
   }
   function imgBlockHtml(id,h){
     return '<div class="ed-img" data-img="'+esc(id)+'" style="height:'+Math.max(1,h).toFixed(3)+'px">'+
@@ -835,10 +790,8 @@
 
   function mirrorRenderFull(lines,ranges,text){
     let html='';
-    // v1.4.18 H2：本轮正文签名算一次，整轮渲染共用
-    const sig=imgTextSig(text);
     for(let i=0;i<lines.length;i++){
-      const blk=imgBlockAt(lines,i,sig);
+      const blk=imgBlockAt(lines,i);
       if(blk){
         const h=imgBlockH(lines[i].text, blk.last-blk.start);
         html+=imgBlockHtml(blk.id,h);
@@ -901,10 +854,9 @@
     let html='';
     if(a>0) html+='<div class="ed-sp" style="height:'+tops[a].toFixed(3)+'px"></div>';
     let lastI=a;
-    const sig=imgTextSig(text);
     for(let i=a;i<=b;i++){
       lastI=i;
-      const blk=imgBlockAt(lines,i,sig);
+      const blk=imgBlockAt(lines,i);
       if(blk){
         let h=0;
         for(let k=blk.start;k<=blk.last;k++) h+=hs[k];
@@ -972,7 +924,6 @@
   function mirrorReset(){
     mirrorState.widthKey=''; mirrorState.heights=[]; mirrorState.texts=[]; mirrorState.tops=[]; mirrorState.totalH=0;
     _fullMetrics=null; _blankHKey=''; _imgHCache={};
-    _imgBlockSig=''; _imgBlockIds=[]; _imgBlockLast=null; _imgBlockNoCache=false; _imgSigText=null; _imgSigVal='';
     mirrorSchedule();
     mirrorSyncScroll();
   }
@@ -1043,6 +994,119 @@
     return memHandle(op, payload || {});
   }
 
+  // ── 开发者版埋点（只记元信息，正文内容红线：不记文本）──
+  function _devTs(){
+    return new Date(Date.now()+8*3600*1000).toISOString().replace('Z','+08:00');
+  }
+  function devLog(tag, msg){
+    try{
+      if(typeof bridgeCall==='function'){
+        bridgeCall('logEvent', {tag:tag, line:String(msg)}).catch(function(){});
+      }
+    }catch(e){}
+    try{ console.log('[dev] '+tag+' '+msg); }catch(e){}
+  }
+  function _devPageName(){
+    if(vEdit && vEdit.classList.contains('on')) return 'edit';
+    if(vBook && vBook.classList.contains('on')) return 'book';
+    if(vShelf && vShelf.classList.contains('on')) return 'shelf';
+    if(vChat && vChat.classList.contains('on')) return 'chat';
+    if(vSet && vSet.classList.contains('on')) return 'set';
+    if(vMem && vMem.classList.contains('on')) return 'mem';
+    return '?';
+  }
+  function _devSel(el){
+    if(!el) return '';
+    var id = el.id ? '#'+el.id : (el.className && typeof el.className==='string'
+      ? '.'+el.className.split(/\s+/)[0] : '');
+    var txt = (el.textContent||'').trim().slice(0,12);
+    return (id||'') + (txt?(' "'+txt+'"'):'');
+  }
+  document.addEventListener('click', function(e){
+    var el = e.target;
+    devLog('TAP', _devSel(el) + ' | ' + _devPageName());
+  }, true);
+  var _edLastLog = 0;
+  document.addEventListener('input', function(e){
+    if(e.target && e.target.id==='ed'){
+      var now = Date.now();
+      if(now - _edLastLog < 500) return;   // 500ms 合并
+      _edLastLog = now;
+      try{
+        var composing = e.isComposing ? 1 : 0;
+        devLog('INPUT', '#ed len '+(e.target.value||'').length
+          +' caret='+(e.target.selectionStart==null?'?':e.target.selectionStart)
+          +' composing='+composing);
+      }catch(err){}
+    }
+  }, true);
+  window.addEventListener('error', function(e){
+    devLog('JSERR', (e.message||'').slice(0,120) + ' @' + (e.filename||'') + ':' + (e.lineno||0));
+  });
+  window.addEventListener('unhandledrejection', function(e){
+    var r = e.reason;
+    devLog('JSREJ', String((r && r.message) || r).slice(0,120));
+  });
+  var _lastView = null;
+  var _origShow = null;
+  function _wrapShow(){
+    if(_origShow || typeof show!=='function') return;
+    _origShow = show;
+    show = function(view){
+      var from = _devPageName();
+      _origShow(view);
+      devLog('VIEW', from+'->'+_devPageName());
+    };
+  }
+  _wrapShow();
+  setInterval(_wrapShow, 2000);
+  function _devGeom(){
+    var b = document.body, de = document.documentElement;
+    function v(n){ return getComputedStyle(de).getPropertyValue(n).trim(); }
+    return { w: window.innerWidth+'x'+window.innerHeight,
+      body: b ? b.className : '',
+      mw: v('--mw'), pl: v('--pad-l'), pr: v('--pad-r'), fs: v('--fs') };
+  }
+  window.addEventListener('resize', function(){
+    var g = _devGeom();
+    devLog('ORIENT', g.w+' '+g.body+' mw='+g.mw+' pad-l='+g.pl+' pad-r='+g.pr+' fs='+g.fs);
+    setTimeout(function(){
+      var g2 = _devGeom();
+      var ew = document.getElementById('edWrap');
+      devLog('ORIENT-STABLE', g2.w+' '+g2.body+' mw='+g2.mw
+        + (ew?(' edWrapW='+ew.offsetWidth):''));
+    }, 300);
+  });
+  setInterval(function(){
+    var g = _devGeom();
+    var ed = document.getElementById('ed');
+    devLog('SNAP', _devPageName()+' body='+g.body+' mw='+g.mw
+      + (ed?(' edW='+ed.offsetWidth+' edH='+ed.offsetHeight+' chars='+(ed.value||'').length):''));
+  }, 30000);
+  // 关键函数包装（只记入参摘要/返回值摘要，正文只记长度）
+  function _wrapFn(name, fn, argIdx, retIdx){
+    if(typeof fn!=='function' || fn.__devWrapped) return fn;
+    var w = function(){
+      var args = Array.prototype.slice.call(arguments);
+      var inS = args[argIdx]===undefined ? '' : (typeof args[argIdx]==='string'
+        ? ('len '+args[argIdx].length) : String(args[argIdx]).slice(0,40));
+      var r;
+      try{ r = fn.apply(this, args); }
+      catch(e){ devLog('FN', name+' in '+inS+' ERR '+String(e.message||e).slice(0,80)); throw e; }
+      if(retIdx===0){
+        devLog('FN', name+' in '+inS+' out '+(typeof r==='string'?('len '+r.length):String(r).slice(0,40)));
+      } else if(r && typeof r==='object'){
+        var o = {};
+        for(var k in r){ o[k]=typeof r[k]==='string'?('len '+r[k].length):r[k]; }
+        devLog('FN', name+' in '+inS+' out '+JSON.stringify(o).slice(0,120));
+      } else {
+        devLog('FN', name+' in '+inS+' out '+String(r).slice(0,40));
+      }
+      return r;
+    };
+    w.__devWrapped = true;
+    return w;
+  }
   function countMemRecycle(){
     const delBookIds={};
     let n=0;
@@ -1359,9 +1423,7 @@
   const S={ books:[], chapters:{}, bookId:null, chId:null, cfg:null,
     lastBackup:null, rollback:null, rollbackCount:0, evicted:[], recycleCount:0, migrationDone:false, migrationSkipped:false };
   let navDepth=0;
-  // v1.4.20 H4：backupWithMemory 默认开（备份带设定与伏笔），backupWithKey 默认关（备份不带 API Key）
-  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto',
-    backupWithMemory:true, backupWithKey:false };
+  const DEF_CFG={ fs:18, lh:1.9, mw:40, wide:false, theme:'paper', font:'system', boxSize:0, autoBackup:true, hl:'wave', siftScope:'auto' };
   function resolveCfg(raw){
     const c=Object.assign({},DEF_CFG,raw||{});
     if(raw && typeof raw==='object' && !('boxSize' in raw)) c.boxSize=5;
@@ -1966,10 +2028,9 @@
       if(!segs.length) return 0;
       // 全量渲染：每行一个 .ed-p，图片块把连续几行合成了一个盒子（没有 .ed-p），换算索引时跳过它吃掉的行
       const lines=mirrorSplitLines(text);
-      const sig=imgTextSig(text);
       let seg=-1, count=-1;
       for(let i=0;i<lines.length;i++){
-        const blk=imgBlockAt(lines,i,sig);
+        const blk=imgBlockAt(lines,i);
         if(blk){ if(i>=li) break; i=blk.last; continue; }
         count++;
         if(i>=li){ seg=count; break; }
@@ -2465,9 +2526,8 @@
     let pos=Math.max(0, Math.min(v.length, ed.selectionStart|0));
     // v1.4.13 G1：若光标正好停在已有插图标记行或它的占位空行里，先把落点顺延到该插图块末尾，绝不把旧图的占位拆断，也不会把新图嵌进标记行
     const curLines=mirrorSplitLines(v);
-    const sig=imgTextSig(v);
     for(let li=0;li<curLines.length;li++){
-      const cblk=imgBlockAt(curLines, li, sig);
+      const cblk=imgBlockAt(curLines, li);
       if(!cblk) continue;
       const bStart=curLines[cblk.start].start;
       const bEnd=curLines[cblk.last].end;
@@ -3078,9 +3138,8 @@
       { label:'导出稿箱 txt', fn:function(){ exportBox(b); }},
       { label:'导出整本 Word（.docx）', fn:function(){ exportDocxBook(b); }},
       { label:'导出整本 JSON', fn:function(){ exportBookJSON(b); }},
+      { label:'导出这本书的设定与伏笔', fn:function(){ exportBookMemory(b); }},
       { label:'导入 JSON（章或书）', fn:function(){ $('#fileJson').click(); }},
-      { label:'导出这本书的设定与伏笔（.json）', fn:function(){ exportBookMemory(b); }},
-      { label:'导入这本书的设定与伏笔', fn:function(){ pickMemImportFor(b); }},
       { label:'被顶出的章'+(evictedOf(b.id).length?'（'+evictedOf(b.id).length+'）':''), fn:function(){ showEvicted(b); }},
       { label:'删除这本书（移入回收站）', danger:true, fn:async function(){
           if(guardReadonly()) return;
@@ -3751,6 +3810,21 @@
       }
     };
   }
+  // v1.4.17 H1：单本记忆导出（categories 全量 + 只含这本书的 items/threads）
+  async function exportBookMemory(b){
+    const its=mem.items.filter(function(x){ return x.bookId===b.id; });
+    const ths=mem.threads.filter(function(x){ return x.bookId===b.id; });
+    if(!its.length && !ths.length){ return toast('这本书还没有设定或伏笔'); }
+    const data={
+      app:'写作台', type:'book-memory', schemaVersion:1, at:Date.now(),
+      book:{ id:b.id, title:b.title||'' },
+      categories:mem.cats.map(function(c){ return { key:c.key, name:c.name, desc:c.desc||'' }; }),
+      items:its, threads:ths
+    };
+    const name=safeName(b.title)+'-设定与伏笔';
+    await writeOrOfferDownload(b, name+'.json', 'application/json', JSON.stringify(data,null,1), { noBom:true, suffixMsg:'（设定 '+its.length+' · 伏笔 '+ths.length+'）' });
+  }
+
   async function exportBookJSON(b){
     const chs=await ensureBookFullChapters(b.id);
     if(!chs.length) return toast('这本还是空的');
@@ -3803,49 +3877,112 @@
       toast('导入一本书：'+bt+'（'+n+' 章）');
       return;
     }
+
+    if(d.type==='book-memory'){
+      // v1.4.17 H1：单本记忆导入（按 bookId 合并，id 去重）
+      const bid=(d.book&&d.book.id)||'';
+      const b=S.books.filter(function(x){ return x.id===bid; })[0];
+      if(!b){ return toast('找不到这本书（bookId 对不上），没导入'); }
+      const its=memParseItems(JSON.stringify(d.items||[]));
+      const ths=memParseThreads(JSON.stringify(d.threads||[]));
+      if(!its.length && !ths.length){ return toast('这份文件里没有设定或伏笔'); }
+      let ni=0, nt=0;
+      for(const it of its){
+        if(mem.items.some(function(x){ return x.id===it.id; })) continue;   // id 去重
+        it.bookId=bid; mem.items.push(it); ni++;
+      }
+      for(const th of ths){
+        if(mem.threads.some(function(x){ return x.id===th.id; })) continue;
+        th.bookId=bid; mem.threads.push(th); nt++;
+      }
+      await memSaveItems(); await memSaveThreads();
+      renderMem();
+      toast('导入设定 '+ni+' 条、伏笔 '+nt+' 条到《'+b.title+'》');
+      return;
+    }
+
+    if(d.type==='backup'){
+      // v1.4.17 H1：全量备份导入（书/章追加 + 记忆按 id 去重合并 + 可选 Key 确认）
+      let nb=0, nc=0;
+      for(const bk of (d.books||[])){
+        if(!bk||!bk.id) continue;
+        if(S.books.some(function(x){ return x.id===bk.id; })) continue;
+        const nb2={ id:bk.id, title:bk.title||'导入的书', createdAt:bk.createdAt||Date.now(),
+          updatedAt:bk.updatedAt||Date.now(), dir:defDir(bk.title||'导入的书') };
+        S.books.push(nb2); await sPut('books',nb2); nb++;
+      }
+      for(const c of (d.chapters||[])){
+        if(!c||!c.id||!c.bookId) continue;
+        if(S.chapters[c.id]) continue;
+        const nc2={ id:c.id, bookId:c.bookId, title:c.title||'', content:c.content||'',
+          seq:c.seq||0, status:'draft', updatedAt:c.updatedAt||Date.now(), finalizedAt:null };
+        S.chapters[nc2.id]=nc2; await sPut('chapters',nc2); nc++;
+      }
+      renderShelf();
+      // 记忆合并（categories 按 key 去重，items/threads 按 id 去重）
+      let nm=0;
+      if(d.memory){
+        const cats=memParseCats(typeof d.memory.categories==='string'
+          ? d.memory.categories : JSON.stringify(d.memory.categories||[]));
+        for(const cat of cats){
+          if(mem.cats.some(function(x){ return x.key===cat.key; })) continue;
+          mem.cats.push(cat); nm++;
+        }
+        const its=memParseItems(typeof d.memory.items==='string'
+          ? d.memory.items : JSON.stringify(d.memory.items||[]));
+        for(const it of its){
+          if(mem.items.some(function(x){ return x.id===it.id; })) continue;
+          mem.items.push(it); nm++;
+        }
+        const ths=memParseThreads(typeof d.memory.threads==='string'
+          ? d.memory.threads : JSON.stringify(d.memory.threads||[]));
+        for(const th of ths){
+          if(mem.threads.some(function(x){ return x.id===th.id; })) continue;
+          mem.threads.push(th); nm++;
+        }
+        await memSaveCats(); await memSaveItems(); await memSaveThreads();
+      }
+      renderMem();
+      // v1.4.18 H4：Key 恢复要确认
+      if(d.ai && d.ai.key){
+          if(confirm('这份备份包含 API Key（'+String(d.ai.key).slice(0,4)+'…）。要恢复这把 Key 吗？')){
+            await bridgeCall('aiSetCfg', { key:d.ai.key, provider:d.ai.provider||'',
+              baseUrl:d.ai.baseUrl||'', model:d.ai.model||'' });
+            toast('API Key 已恢复');
+          } else {
+            toast('已跳过 API Key');
+          }
+        }
+      toast('备份导入：书 '+nb+'、章 '+nc+'、记忆 '+nm+(d.ai&&d.ai.key?'、Key 已询问':'')+'');
+      return;
+    }
     toast('不认识这种 JSON');
   }
 
   // ---------------- 备份 / 自动备份 / 追加合并导入 / 一键恢复 ----------------
-  function buildBackupPayload(){
-    const p={
+  async function buildBackupPayload(){
+    return {
       app:'写作台', version:3, schemaVersion:2, at:Date.now(),
       books:S.books.slice(),
       chapters:Object.keys(S.chapters).map(function(k){ return S.chapters[k]; }).filter(function(c){ return c && !c.deletedAt; }),
       cfg:S.cfg
     };
-    // v1.4.17 H1：设定与伏笔也进备份（原生端由 Java 拼，这里是网页预览模式的等价实现）
-    // v1.4.20 H4：按「包含设定与伏笔」开关决定带不带
-    if(!(S.cfg && S.cfg.backupWithMemory===false)) p.memory=memBackupPayload();
-    return p;
-  }
-  // v1.4.20 H4：备份里带了 API Key 时，问一次再恢复（不静默覆盖现有的 key）
-  async function restoreAiKeyFromBackup(data){
-    if(!data || !data.ai) return false;
-    const k=String(data.ai.key||'').trim();
-    if(!k) return false;
-    const prov=String(data.ai.provider||'');
-    if(!confirm('这个备份里带了一把 API Key'+(prov?('（'+prov+'）'):'')+'，要恢复吗？')){
-      toast('已跳过 API Key 恢复（现有 Key 不变）');
-      return false;
+    // v1.4.17 H1/H4：JS 兜底路径也带记忆与（可选）Key
+    if(S.cfg && S.cfg.backupWithMemory!==false){
+      try{
+        const tc=await memReadFile('categories'), ti=await memReadFile('items'), tt=await memReadFile('threads');
+        data.memory={ categories:tc, items:ti, threads:tt };
+      }catch(e){}
     }
-    const payload={ key:k };
-    if(data.ai.provider) payload.provider=data.ai.provider;
-    if(data.ai.protocol) payload.protocol=data.ai.protocol;
-    if(data.ai.baseUrl) payload.baseUrl=data.ai.baseUrl;
-    if(data.ai.model) payload.model=data.ai.model;
-    try{
-      const r=await bridgeCall('aiSetCfg', payload);
-      if(r && r.ok){ toast('已恢复 API Key'); return true; }
-      toast('API Key 没恢复成功，现有 Key 不变');
-    }catch(e){ toast('API Key 没恢复成功，现有 Key 不变'); }
-    return false;
+    if(S.cfg && S.cfg.backupWithKey){
+      try{
+        const k=(typeof X!=='undefined'&&X.aiKey)||'';
+        if(k) data.ai={ key:k, provider:(S.cfg.aiProvider||''), baseUrl:(S.cfg.aiBaseUrl||''), model:(S.cfg.aiModel||'') };
+      }catch(e){}
+    }
   }
-
   async function backup(){
     if(guardReadonly()) return;
-    // v1.4.17 H1：备份要带上设定与伏笔，先确保记忆已载入
-    if(!mem.loaded) await memLoad();
     const d=new Date(Date.now()+8*3600000), p=function(x){ return (x<10?'0':'')+x; };
     const name='码字库备份_'+d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'_'+p(d.getUTCHours())+p(d.getUTCMinutes())+'.json';
     let ok = false;
@@ -3854,11 +3991,11 @@
       if(r && !r.notConnected){
         ok = !!r.ok;
       } else {
-        const data=buildBackupPayload();
+        const data=await buildBackupPayload();
         ok = await download(name,JSON.stringify(data,null,1),'application/json',true);
       }
     } else {
-      const data=buildBackupPayload();
+      const data=await buildBackupPayload();
       ok = await download(name,JSON.stringify(data,null,1),'application/json',true);
     }
     if(X.wsConnected) maybeAutoBackup(true);
@@ -3991,17 +4128,7 @@
         }
         S.bookId=null; S.chId=null;
         renderShelf(); show(vShelf);
-        // v1.4.17 H1：设定与伏笔一并恢复（追加合并，不覆盖现有条目）
-        let memStat=null;
-        if(data.memory){
-          const keepIds=new Set(((r&&r.books)||data.books||[]).map(function(b){ return b.id; }));
-          memStat=await memImportPayload(data.memory, function(oldId){
-            return (oldId && keepIds.has(oldId)) ? oldId : null;
-          });
-        }
-        await restoreAiKeyFromBackup(data);
-        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+data.chapters.length+' 章'
-          +(memStat ? ('\n设定 +'+memStat.items+' 条 / 伏笔 +'+memStat.threads+' 条') : ''));
+        showAlertDialog('恢复完成', '已导入 '+S.books.length+' 本书 / '+data.chapters.length+' 章。');
         return;
       }
 
@@ -4138,18 +4265,6 @@
         addedBooks.forEach(function(b){ if(!S.books.some(function(x){ return x.id===b.id; })) S.books.push(b); });
       }
 
-      // v1.4.17 H1：设定与伏笔一并合并（追加合并 + 按 id 去重；书 id 变了要跟着改）
-      let memStat=null;
-      if(data.memory){
-        memStat=await memImportPayload(data.memory, function(oldId){
-          if(!oldId) return null;
-          if(bookIdMap[oldId]) return bookIdMap[oldId];
-          if(existingBookIds.has(oldId)) return oldId;
-          return null;
-        });
-      }
-      await restoreAiKeyFromBackup(data);
-
       S.migrationDone=true; S.migrationSkipped=false;
       await sPut('meta',{k:'migrationDone',v:true});
       await sPut('meta',{k:'migrationSkipped',v:false});
@@ -4172,9 +4287,7 @@
         }).join('\n');
         showAlertDialog('导入完成但有 '+(ver.totalMissing||0)+' 章缺失', diffMsg || '部分章节未能落盘');
       } else {
-        const summary='已导入 '+addedBooks.length+' 本书 / '+addedChapters.length+' 章'
-          +(renamedCount?'\n（其中 '+renamedCount+' 本同名书已自动加序号，原有书籍全部保留）':'')
-          +(memStat ? ('\n设定 +'+memStat.items+' 条 / 伏笔 +'+memStat.threads+' 条') : '');
+        const summary='已导入 '+addedBooks.length+' 本书 / '+addedChapters.length+' 章'+(renamedCount?'\n（其中 '+renamedCount+' 本同名书已自动加序号，原有书籍全部保留）':'');
         showAlertDialog('导入完成', summary);
       }
     }catch(e){
@@ -4301,9 +4414,23 @@
     let r = null;
     try{ r = await bridgeCall('readLogs', {}); }catch(e){}
     const files = (r && Array.isArray(r.files)) ? r.files : [];
-    const combined = files.length
+    // v2.0.1-developer：复制/下载的内容最前面带上设备信息（只含机型/系统/WebView/版本，不含任何稿件内容）
+    const dev = (r && r.device) || null;
+    const devHead = dev
+      ? ('=== 设备 ===\n'
+        + '设备型号      ' + (dev.model || '-') + '\n'
+        + '厂商 / 品牌   ' + (dev.manufacturer || '-') + ' / ' + (dev.brand || '-') + '\n'
+        + 'Android 版本  ' + (dev.android || '-') + '\n'
+        + 'API Level     ' + (dev.sdk || '-') + '\n'
+        + '安全补丁      ' + (dev.securityPatch || '-') + '\n'
+        + 'WebView 版本  ' + (dev.webview || '-') + '\n'
+        + '应用版本      v' + (dev.appVersionName || '2.0.1') + '（' + (dev.appVersionCode || 20001) + '）\n'
+        + (dev.appPackage ? ('应用包名      ' + dev.appPackage + '\n') : '')
+        + '\n')
+      : '';
+    const combined = devHead + (files.length
       ? files.map(function(f){ return '=== ' + f.name + ' ===\n' + (f.content || ''); }).join('\n\n')
-      : '暂无日志文件。';
+      : '暂无日志文件。');
 
     const mask = document.createElement('div'); mask.className='mask'; mask.id='logsModal';
     mask.style.alignItems='center'; mask.style.padding='14px';
@@ -4312,8 +4439,9 @@
     card.innerHTML =
       '<h3>运行日志与失败详情（logs/ + last-fail.json）</h3>'+
       '<textarea id="logsText" readonly style="width:100%;height:260px;font-family:var(--ff);font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);resize:none"></textarea>'+
-      '<div class="btns" style="flex-direction:row">'+
+      '<div class="btns" style="flex-direction:row;flex-wrap:wrap">'+
         '<button id="btnCopyLogs" class="pri">复制全部</button>'+
+        '<button id="btnSaveLogs">下载日志</button>'+
         '<button id="btnCloseLogs">关闭</button>'+
       '</div>';
     mask.appendChild(card); document.body.appendChild(mask);
@@ -4322,6 +4450,19 @@
     card.addEventListener('click', function(e){ e.stopPropagation(); });
     mask.addEventListener('click', function(){ mask.remove(); });
     card.querySelector('#btnCloseLogs').addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnSaveLogs').addEventListener('click', async function(){
+      if(!(hasNativeBridge() || window.__WRITER_BRIDGE__)){ toast('网页预览模式不能下载日志，请在 Android 版里用'); return; }
+      try{
+        const res = await bridgeCall('saveLogs', {});
+        if(res && res.ok){
+          toast('已保存到 ' + ((res.dir ? (res.dir + '/') : '') + (res.file || 'Download')));
+        }else{
+          toast('保存失败：' + ((res && (res.msg || res.error)) || '未知错误'));
+        }
+      }catch(e){
+        toast('保存失败：' + ((e && e.message) || '未知错误'));
+      }
+    });
     card.querySelector('#btnCopyLogs').addEventListener('click', async function(){
       try{
         if(navigator.clipboard && navigator.clipboard.writeText){
@@ -4339,7 +4480,6 @@
       }
     });
   }
-
   const AI_PROVIDERS = {
     deepseek:  { name:'DeepSeek',  baseUrl:'https://api.deepseek.com', protocol:'openai', fallbackModels:['deepseek-flash','deepseek-v4-pro'] },
     openai:    { name:'OpenAI',    baseUrl:'https://api.openai.com/v1', protocol:'openai', fallbackModels:['gpt-4.1','gpt-4.1-mini','gpt-4o','o4-mini'] },
@@ -4477,14 +4617,15 @@
         '<div class="set-row"><label>工作区</label><span id="setWsState" style="flex:1;color:'+(X.wsConnected?'var(--ok)':'var(--sub)')+';overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(wsText)+'</span>'+
           '<button id="setWsReauth">重新授权</button></div>'+
         '<div class="set-row"><label>备份</label><span style="flex:1;color:var(--sub)">导出书架全量备份</span><button id="setBakNow">立即备份</button></div>'+
-        '<div class="set-row"><label>备份内容</label><span style="flex:1;color:var(--fg)">'+
-          '<label style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><input id="setBakMem" type="checkbox">包含设定与伏笔</label>'+
-          '<label style="display:inline-flex;align-items:center;gap:6px"><input id="setBakKey" type="checkbox">包含 API Key（换设备时再开）</label></span></div>'+
+        '<div class="set-row"><label>备份内容</label><span style="flex:1;color:var(--sub)">'+
+          '<label style="display:flex;align-items:center;gap:4px"><input id="setBakMemory" type="checkbox">包含设定与伏笔</label> · '+
+          '<label style="display:flex;align-items:center;gap:4px"><input id="setBakKey" type="checkbox">包含 API Key（换设备时再开）</label>'+
+        '</div>'+
         '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.4.20（10420）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.2（20002）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4674,21 +4815,6 @@
       saveCfg();
       toast(this.checked ? '已开启每日自动备份' : '已关闭自动备份');
     });
-    // v1.4.20 H4：备份内容开关
-    const bakMemIn = setBodyEl.querySelector('#setBakMem');
-    const bakKeyIn = setBodyEl.querySelector('#setBakKey');
-    bakMemIn.checked = !(S.cfg && S.cfg.backupWithMemory === false);
-    bakKeyIn.checked = !!(S.cfg && S.cfg.backupWithKey === true);
-    bakMemIn.addEventListener('change', function(){
-      S.cfg.backupWithMemory = !!this.checked;
-      saveCfg();
-      toast(this.checked ? '备份将包含设定与伏笔' : '备份不再包含设定与伏笔');
-    });
-    bakKeyIn.addEventListener('change', function(){
-      S.cfg.backupWithKey = !!this.checked;
-      saveCfg();
-      toast(this.checked ? '备份将包含 API Key（备份文件别外传）' : '备份不再包含 API Key');
-    });
     function syncBoxInputs(){
       const cur=boxSize();
       pBoxUnlim.checked = (cur<=0);
@@ -4766,6 +4892,21 @@
       }
     });
     setBodyEl.querySelector('#setBakNow').addEventListener('click', function(){ backup(); });
+    var _bakMemIn=setBodyEl.querySelector('#setBakMemory');
+    var _bakKeyIn=setBodyEl.querySelector('#setBakKey');
+    if(!S.cfg) S.cfg={};
+    if(S.cfg.backupWithMemory===undefined) S.cfg.backupWithMemory=true;
+    if(S.cfg.backupWithKey===undefined) S.cfg.backupWithKey=false;
+    if(_bakMemIn){ _bakMemIn.checked=!!S.cfg.backupWithMemory; }
+    if(_bakKeyIn){ _bakKeyIn.checked=!!S.cfg.backupWithKey; }
+    function _bakToggle(){
+      S.cfg.backupWithMemory=_bakMemIn? _bakMemIn.checked : true;
+      S.cfg.backupWithKey=_bakKeyIn? _bakKeyIn.checked : false;
+      saveCfg();
+      toast('备份内容已更新（设定 '+(S.cfg.backupWithMemory?'含':'不含')+' · Key '+(S.cfg.backupWithKey?'含':'不含')+'）');
+    }
+    if(_bakMemIn){ _bakMemIn.addEventListener('change', _bakToggle); }
+    if(_bakKeyIn){ _bakKeyIn.addEventListener('change', _bakToggle); }
     setBodyEl.querySelector('#setViewLogs').addEventListener('click', showLogsModal);
   }
 
@@ -6163,13 +6304,6 @@
     for(const f of Array.from(files)) await importJSONFile(f);
   });
 
-  // v1.4.17 H1：导入「单本设定与伏笔」
-  $('#fileMemJson').addEventListener('change', function(){
-    const f=this.files&&this.files[0];
-    this.value='';
-    if(f) importBookMemoryFile(f, _memImportBookId);
-  });
-
   $('#fileTxt').addEventListener('change', async function(){
     const files=this.files;
     this.value='';
@@ -6673,152 +6807,6 @@
     const ok=await memWriteFile('threads', txt);
     if(!ok) toast('伏笔没保存成功：存储不可写');
     return ok;
-  }
-
-  // ---------------- v1.4.17 H1：设定/伏笔的导出与导入合并 ----------------
-  function memCatsRaw(){
-    // 与 files/memory/categories.json 保持同一种格式：一个 JSON 数组
-    const rows=(mem.cats||[]).map(function(c){
-      return { key:c.key, name:c.name, desc:c.desc||'', builtin:!!c.builtin, createdAt:c.createdAt||0 };
-    });
-    return JSON.stringify(rows);
-  }
-  function memRowsRaw(rows){
-    // 与 files/memory/items.jsonl、threads.jsonl 保持同一种格式：一行一条 JSON
-    const arr=rows||[];
-    const txt=arr.map(function(r){ return JSON.stringify(r); }).join('\n');
-    return arr.length ? txt+'\n' : '';
-  }
-  function memBackupPayload(){
-    // 返回 {categories:原始文本, items:原始文本, threads:原始文本}
-    return {
-      categories: memCatsRaw(),
-      items: memRowsRaw(mem.items||[]),
-      threads: memRowsRaw(mem.threads||[])
-    };
-  }
-  function memParseMaybeRows(v){
-    // 容错解析：既支持数组，也支持「一行一条 JSON」的原始文本（两种来源都要能吃）
-    const out=[];
-    if(Array.isArray(v)) return v.filter(function(x){ return x && typeof x==='object'; });
-    const t=String(v==null?'':v).replace(/^\ufeff/,'').trim();
-    if(!t) return out;
-    if(t.charAt(0)==='['){
-      try{
-        const a=JSON.parse(t);
-        if(Array.isArray(a)) return a.filter(function(x){ return x && typeof x==='object'; });
-      }catch(e){}
-    }
-    t.split('\n').forEach(function(line){
-      const s=line.trim();
-      if(!s) return;
-      try{ const o=JSON.parse(s); if(o && typeof o==='object') out.push(o); }catch(e){}
-    });
-    return out;
-  }
-  function memMergeRowsById(existing, incoming){
-    // 追加合并：同 id 只留先到的那条 —— 同一份文件导入两次不会变成双份
-    const out=[], seen={};
-    (existing||[]).forEach(function(r){ if(r && r.id){ seen[r.id]=1; out.push(r); } });
-    (incoming||[]).forEach(function(r){
-      if(!r || !r.id) return;   // 没有 id 的记录没法去重，宁可丢弃也不要变成双份
-      if(seen[r.id]) return;
-      seen[r.id]=1; out.push(r);
-    });
-    return out;
-  }
-  function memMergeCatsByKey(existing, incoming){
-    // 大类是全局的，按 key 合并
-    const out=[], seen={};
-    (existing||[]).forEach(function(c){ if(c && c.key){ seen[c.key]=1; out.push(c); } });
-    (incoming||[]).forEach(function(c){
-      if(!c || !c.key) return;
-      if(seen[c.key]) return;
-      seen[c.key]=1; out.push(c);
-    });
-    return out;
-  }
-  async function memImportPayload(payload, resolveBookId){
-    // 把一份 memory（原始文本或数组）合并进当前设定/伏笔。
-    // resolveBookId(oldBookId) 返回这本书在本机的新 id；返回空表示这本书本机不存在，该条丢弃。
-    if(!payload) return null;
-    if(!mem.loaded) await memLoad();
-    const incCats=memParseMaybeRows(payload.categories);
-    const incItems=memParseMaybeRows(payload.items);
-    const incThreads=memParseMaybeRows(payload.threads);
-    let cats=mem.cats||[], items=mem.items||[], threads=mem.threads||[];
-    let nCat=0,nItem=0,nThd=0;
-    if(incCats.length){
-      const merged=memMergeCatsByKey(cats, incCats);
-      nCat=merged.length-cats.length; cats=merged;
-    }
-    if(incItems.length){
-      const mapped=[];
-      incItems.forEach(function(it){
-        const nb=resolveBookId(it.bookId);
-        if(!nb) return;
-        const c=Object.assign({}, it); c.bookId=nb; mapped.push(c);
-      });
-      const merged=memMergeRowsById(items, mapped);
-      nItem=merged.length-items.length; items=merged;
-    }
-    if(incThreads.length){
-      const mapped=[];
-      incThreads.forEach(function(t){
-        const nb=resolveBookId(t.bookId);
-        if(!nb) return;
-        const c=Object.assign({}, t); c.bookId=nb; mapped.push(c);
-      });
-      const merged=memMergeRowsById(threads, mapped);
-      nThd=merged.length-threads.length; threads=merged;
-    }
-    if(nCat){ mem.cats=cats; if(!await memSaveCats()) toast('大类没保存成功：存储不可写'); }
-    if(nItem){ mem.items=items; if(!await memSaveItems()) toast('条目没保存成功：存储不可写'); }
-    if(nThd){ mem.threads=threads; if(!await memSaveThreads()) toast('伏笔没保存成功：存储不可写'); }
-    return { cats:nCat, items:nItem, threads:nThd };
-  }
-
-  // ---------------- v1.4.17 H1：单本书的设定与伏笔导出 / 导入 ----------------
-  async function exportBookMemory(b){
-    if(guardReadonly()) return;
-    if(!mem.loaded) await memLoad();
-    const items=(mem.items||[]).filter(function(it){ return it.bookId===b.id && !it.deletedAt; });
-    const threads=(mem.threads||[]).filter(function(t){ return t.bookId===b.id && !t.deletedAt; });
-    if(!items.length && !threads.length) return toast('这本书还没有设定或伏笔');
-    const data={
-      app:'写作台', type:'book-memory', schemaVersion:1, at:Date.now(),
-      book:{ id:b.id, title:b.title },
-      categories:(mem.cats||[]).map(function(c){
-        return { key:c.key, name:c.name, desc:c.desc||'', builtin:!!c.builtin, createdAt:c.createdAt||0 };
-      }),
-      items:items,
-      threads:threads
-    };
-    const name=safeName(b.title)+'_设定伏笔.json';
-    await writeOrOfferDownload(b, name, 'application/json', JSON.stringify(data,null,1),
-      { noBom:true, suffixMsg:'（设定 '+items.length+' 条 / 伏笔 '+threads.length+' 条）' });
-  }
-  let _memImportBookId='';
-  function pickMemImportFor(b){
-    _memImportBookId=b.id;
-    const el=$('#fileMemJson');
-    if(!el) return toast('文件选择器不可用');
-    el.value='';
-    el.click();
-  }
-  async function importBookMemoryFile(f, bookId){
-    let raw='';
-    try{ raw=await f.text(); }catch(e){ return toast('这个文件读不出来'); }
-    raw=raw.replace(/^\ufeff/,'');
-    let d;
-    try{ d=JSON.parse(raw); }catch(e){ return toast('这不是 JSON'); }
-    if(!d || d.type!=='book-memory') return toast('这不是「单本设定与伏笔」文件');
-    if(guardReadonly()) return;
-    const b=S.books.filter(function(x){ return x && x.id===bookId && !x.deletedAt; })[0];
-    if(!b) return toast('先打开这本书');
-    const r=await memImportPayload(d, function(){ return b.id; });
-    renderMemTabs();
-    toast('已导入《'+b.title+'》：设定 '+(r?r.items:0)+' 条 / 伏笔 '+(r?r.threads:0)+' 条');
   }
 
   function memCatByKey(key){
@@ -7610,6 +7598,15 @@
       openMigrationGuide();
     }
   })();
+  // ── 开发者版：关键函数重绑（脚本最后，所有函数已声明）──
+  try{
+    addImageBlock = _wrapFn('addImageBlock', addImageBlock, 0, 0);
+    imgBlockAt = _wrapFn('imgBlockAt', imgBlockAt, 0, 0);
+    applyBarCompact = _wrapFn('applyBarCompact', applyBarCompact, 0, 0);
+    applySiftDock = _wrapFn('applySiftDock', applySiftDock, 0, 0);
+    ensureBottomBlankLine = _wrapFn('ensureBottomBlankLine', ensureBottomBlankLine, 0, 0);
+    indentText = _wrapFn('indentText', indentText, 0, 0);
+  }catch(e){}
 })();
 </script>
 </body>

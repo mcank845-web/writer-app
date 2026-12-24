@@ -51,8 +51,6 @@ public final class WriterFileStore {
     private final File snapshotsDir;
     /** v1.4.0 P0-2：插图独立目录，章节 JSON 里只有引用标记，绝不塞图片本体。 */
     private final File imagesDir;
-    /** v1.4.17 H1：设定/伏笔目录（files/memory/），由 MainActivity 注入；备份时按原始文本读出。 */
-    private File memoryDir = null;
 
     private JSONObject indexState;
     private boolean readonly = false;
@@ -2604,51 +2602,6 @@ public final class WriterFileStore {
         AtomicFileOps.deleteWithBak(pendingFile);
     }
 
-    /**
-     * v1.4.17 H1：指定设定/伏笔目录（files/memory/）。
-     * 这三个文件不在 index.json 的数据根里（它们是 files/memory/ 下的独立文件），
-     * 所以由 MainActivity 显式注入，备份时才读得到。
-     */
-    public void setMemoryDir(File dir) {
-        this.memoryDir = dir;
-    }
-
-    /**
-     * v1.4.17 H1：读取记忆文件的原始文本。
-     * categories 是 JSON 数组文本，items/threads 是一行一条 JSON 的文本。
-     * 刻意返回「原始文本」而不是解析后的数组 —— 导入端要按同样的行格式合并，
-     * 一旦在这里改成数组再序列化，格式就变了，导入会对不上。
-     */
-    public String readMemoryRaw(String name) {
-        if (memoryDir == null || name == null) return "";
-        File f;
-        if ("categories".equals(name)) {
-            f = new File(memoryDir, "categories.json");
-        } else if ("items".equals(name)) {
-            f = new File(memoryDir, "items.jsonl");
-        } else if ("threads".equals(name)) {
-            f = new File(memoryDir, "threads.jsonl");
-        } else {
-            return "";
-        }
-        try {
-            if (!f.exists() || !f.isFile()) return "";
-            String text = new String(AtomicFileOps.readAllBytes(f), StandardCharsets.UTF_8);
-            return AtomicFileOps.stripUtf8Bom(text);
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    /**
-     * v1.4.20 H4：取当前设置（index.json 的 meta.cfg），给备份开关用。
-     */
-    public synchronized JSONObject getCfgObject() {
-        JSONObject meta = indexState.optJSONObject("meta");
-        if (meta == null) return null;
-        return meta.optJSONObject("cfg");
-    }
-
     public synchronized String buildDailyBackupJson(long nowMs) throws JSONException {
         JSONObject out = new JSONObject();
         out.put("app", "写作台");
@@ -2659,21 +2612,67 @@ public final class WriterFileStore {
         JSONArray chs = getActiveChapters();
         out.put("chapters", chs);
         JSONObject meta = indexState.optJSONObject("meta");
+        JSONObject cfg = null;
         if (meta != null && meta.has("cfg")) {
-            out.put("cfg", meta.opt("cfg"));
+            cfg = meta.optJSONObject("cfg");
+            out.put("cfg", cfg);
         }
-        // v1.4.17 H1：设定与伏笔一起进备份（原始文本，格式与 files/memory/ 一致）
-        // v1.4.20 H4：按设置页「包含设定与伏笔」开关决定带不带（默认带）
-        JSONObject cfgObj = (meta != null) ? meta.optJSONObject("cfg") : null;
-        boolean withMemory = (cfgObj == null) || cfgObj.optBoolean("backupWithMemory", true);
+        // ── v1.4.17 H1：备份带上设定与伏笔（原始文本，格式不变）──
+        boolean withMemory = true;
+        boolean withKey = false;
+        if (cfg != null) {
+            if (cfg.has("backupWithMemory")) withMemory = cfg.optBoolean("backupWithMemory", true);
+            if (cfg.has("backupWithKey")) withKey = cfg.optBoolean("backupWithKey", false);
+        }
         if (withMemory) {
             JSONObject mem = new JSONObject();
-            mem.put("categories", readMemoryRaw("categories"));
-            mem.put("items", readMemoryRaw("items"));
-            mem.put("threads", readMemoryRaw("threads"));
+            mem.put("categories", readMemoryRawText("categories.json"));
+            mem.put("items", readMemoryRawText("items.jsonl"));
+            mem.put("threads", readMemoryRawText("threads.jsonl"));
             out.put("memory", mem);
         }
+        // ── v1.4.18 H4：可选带上 API Key（默认不带）──
+        if (withKey) {
+            JSONObject ai = new JSONObject();
+            String key = readAiKey();
+            if (!key.isEmpty()) {
+                ai.put("key", key);
+                ai.put("provider", cfg != null ? cfg.optString("aiProvider", "") : "");
+                ai.put("baseUrl", cfg != null ? cfg.optString("aiBaseUrl", "") : "");
+                ai.put("model", cfg != null ? cfg.optString("aiModel", "") : "");
+                out.put("ai", ai);
+            }
+        }
         return chs.length() > 1000 ? out.toString() : out.toString(1);
+    }
+
+    /** 记忆目录：filesDir/memory（与 rootDir 同级的 memory 目录）。 */
+    private File memoryDir() {
+        File parent = rootDir.getAbsoluteFile().getParentFile();
+        return parent == null ? rootDir : new File(parent, "memory");
+    }
+
+    /** 读记忆文件原始文本（一行一条的格式原样返回，不解析）。 */
+    private String readMemoryRawText(String fileName) {
+        try {
+            File f = new File(memoryDir(), fileName);
+            if (!f.exists() || !f.isFile()) return "";
+            return new String(AtomicFileOps.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 读 AI Key（writer_data/ai/key.txt，与 WriterAiService 同位置）。 */
+    private String readAiKey() {
+        try {
+            File f = new File(rootDir, "ai/key.txt");
+            if (!f.exists() || !f.isFile()) return "";
+            String raw = new String(AtomicFileOps.readAllBytes(f), java.nio.charset.StandardCharsets.UTF_8);
+            return AtomicFileOps.stripUtf8Bom(raw).replace("\r", "").replace("\n", "").trim();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     public synchronized String getLastAutoBackupYmd() {

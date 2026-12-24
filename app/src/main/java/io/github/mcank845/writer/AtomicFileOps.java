@@ -228,23 +228,189 @@ public final class AtomicFileOps {
         }
     }
 
-    /** 记录警告/诊断日志到 logs/store-warn.log（只追加最新几十条，避免无限膨胀）。 */
-    public static synchronized void writeWarnLog(File rootDir, String tag, String msg) {
+    // ================= v2.0.1-developer 诊断日志：追加写 + 批量 flush + 4MB 轮换 =================
+    // 旧实现每条都「读全文件 → 拼一行 → 原子重写全文件」，文件一到几 MB 就会把主流程拖死。
+    // 这里改成：常开一个 append 流，先攒在内存，凑够 32 行或超过 1.5 秒再 flush 一次（不做每条 fsync）。
+    // 单个文件到 4MB 就轮换成 store-warn.1.log … store-warn.16.log，最多保留 16 份历史，第 17 份产生时删最旧的。
+    // 接口签名 writeWarnLog(rootDir, tag, msg) 保持不变，原有调用点一个都不用改。
+
+    private static final long WARN_LOG_MAX_BYTES = 4L * 1024L * 1024L;
+    private static final int WARN_LOG_MAX_ARCHIVES = 16;
+    private static final int WARN_FLUSH_BATCH_LINES = 32;
+    private static final long WARN_FLUSH_INTERVAL_MS = 1500L;
+    private static final int WARN_LINE_MAX_CHARS = 2000;
+
+    private static FileOutputStream warnStream;
+    private static File warnStreamFile;
+    private static File warnStreamRoot;
+    private static final StringBuilder warnPending = new StringBuilder();
+    private static int warnPendingLines = 0;
+    private static long warnLastFlushMs = 0L;
+    private static File warnRootDir;
+    private static boolean warnFlusherStarted = false;
+
+    /** 把一条日志拼成单行，去掉换行与超长内容（日志只留诊断信息，绝不留正文）。 */
+    private static String sanitizeLogLine(String msg) {
+        String s = msg == null ? "" : msg;
+        s = s.replace("\r\n", "\u23CE").replace('\r', '\u23CE').replace('\n', '\u23CE');
+        if (s.length() > WARN_LINE_MAX_CHARS) {
+            s = s.substring(0, WARN_LINE_MAX_CHARS) + "…(截断)";
+        }
+        return s;
+    }
+
+    private static synchronized void startWarnFlusherIfNeeded() {
+        if (warnFlusherStarted) return;
+        warnFlusherStarted = true;
+        try {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (true) {
+                        try {
+                            Thread.sleep(WARN_FLUSH_INTERVAL_MS);
+                        } catch (InterruptedException ie) {
+                            return;
+                        }
+                        try {
+                            flushWarnLogLocked(false);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }, "warn-log-flusher");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {
+        }
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        flushWarnLogLocked(true);   // 进程退出（含正常 finish）时强 flush 一次
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "warn-log-shutdown"));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void closeWarnStreamLocked() {
+        try {
+            if (warnStream != null) warnStream.close();
+        } catch (Throwable ignored) {
+        }
+        warnStream = null;
+        warnStreamFile = null;
+        warnStreamRoot = null;
+    }
+
+    private static void openWarnStreamLocked(File logsDir, File warnFile, File rootDir) throws IOException {
+        closeWarnStreamLocked();
+        ensureDir(logsDir);
+        warnStream = new FileOutputStream(warnFile, true);   // append=true：追加写，不重写
+        warnStreamFile = warnFile;
+        warnStreamRoot = rootDir;
+    }
+
+    /** 把内存里攒的行写进文件并 flush；sync=true 时额外 fsync（后台/退出用）。 */
+    private static void flushWarnLogLocked(boolean sync) {
+        if (warnPendingLines <= 0 || warnPending.length() == 0) return;
+        File rootDir = warnRootDir;
+        if (rootDir == null) {
+            warnPending.setLength(0);
+            warnPendingLines = 0;
+            return;
+        }
+        try {
+            File logsDir = new File(rootDir, "logs");
+            File warnFile = new File(logsDir, "store-warn.log");
+            if (warnStream == null || warnStreamFile == null || !warnStreamFile.exists()
+                    || (warnStreamRoot != null && !warnStreamRoot.equals(rootDir))) {
+                openWarnStreamLocked(logsDir, warnFile, rootDir);
+            }
+            String batch = warnPending.toString();
+            warnPending.setLength(0);
+            warnPendingLines = 0;
+            warnStream.write(batch.getBytes(StandardCharsets.UTF_8));
+            warnStream.flush();
+            if (sync) {
+                try {
+                    warnStream.getFD().sync();
+                } catch (Throwable ignored) {
+                }
+            }
+            warnLastFlushMs = System.currentTimeMillis();
+            maybeRotateWarnLogLocked(logsDir);
+        } catch (Throwable t) {
+            // 写日志失败绝不影响主流程：丢掉这一批，关流下次重开
+            warnPending.setLength(0);
+            warnPendingLines = 0;
+            closeWarnStreamLocked();
+        }
+    }
+
+    /** store-warn.log 到 4MB 就轮换：.16 删掉 → .15→.16 … .1→.2 → 当前→.1。 */
+    private static void maybeRotateWarnLogLocked(File logsDir) {
+        try {
+            if (warnStreamFile == null || !warnStreamFile.exists()) return;
+            if (warnStreamFile.length() < WARN_LOG_MAX_BYTES) return;
+            closeWarnStreamLocked();
+            File oldest = new File(logsDir, "store-warn." + WARN_LOG_MAX_ARCHIVES + ".log");
+            //noinspection ResultOfMethodCallIgnored
+            if (oldest.exists()) oldest.delete();
+            for (int i = WARN_LOG_MAX_ARCHIVES - 1; i >= 1; i--) {
+                File from = new File(logsDir, "store-warn." + i + ".log");
+                File to = new File(logsDir, "store-warn." + (i + 1) + ".log");
+                if (!from.exists()) continue;
+                //noinspection ResultOfMethodCallIgnored
+                if (to.exists()) to.delete();
+                //noinspection ResultOfMethodCallIgnored
+                from.renameTo(to);
+            }
+            File cur = new File(logsDir, "store-warn.log");
+            if (cur.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                cur.renameTo(new File(logsDir, "store-warn.1.log"));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 普通 flush（不 fsync）：查看日志 / 下载日志前调一次，保证看到最新行。 */
+    public static synchronized void flushWarnLog(File rootDir) {
+        if (rootDir != null) warnRootDir = rootDir;
+        flushWarnLogLocked(false);
+    }
+
+    /** 强 flush（含 fsync）：切后台 / 退出时调一次，保证不丢最后几行。 */
+    public static synchronized void flushWarnLogSync(File rootDir) {
+        if (rootDir != null) warnRootDir = rootDir;
+        flushWarnLogLocked(true);
+    }
+
+    /** 记录警告/诊断日志到 logs/store-warn.log（追加写 + 批量 flush + 4MB 轮换）。 */
+    public static void writeWarnLog(File rootDir, String tag, String msg) {
         try {
             File logsDir = new File(rootDir, "logs");
             ensureDir(logsDir);
-            File warnFile = new File(logsDir, "store-warn.log");
-            String prev = "";
-            if (warnFile.exists() && warnFile.isFile()) {
-                prev = new String(readAllBytes(warnFile), StandardCharsets.UTF_8);
-                if (prev.length() > 16384) {
-                    prev = prev.substring(prev.length() - 16384);
+            // v1.4.20 H3（以 1.4.20 为准）：JS 侧自带完整时间戳，Java 不再重复加日期前缀
+            String line = "[" + (tag == null ? "?" : tag) + "] " + sanitizeLogLine(msg) + "\n";
+            synchronized (AtomicFileOps.class) {
+                warnRootDir = rootDir;
+                startWarnFlusherIfNeeded();
+                warnPending.append(line);
+                warnPendingLines++;
+                long now = System.currentTimeMillis();
+                // 首批（warnLastFlushMs==0）立即落盘，方便「查看日志」马上能看到最新行
+                if (warnLastFlushMs == 0L
+                        || warnPendingLines >= WARN_FLUSH_BATCH_LINES
+                        || (now - warnLastFlushMs) >= WARN_FLUSH_INTERVAL_MS) {
+                    flushWarnLogLocked(false);
                 }
             }
-            // v1.4.19 H3：去掉行首重复的日期前缀。JS 侧日志本来就带完整时间戳（2026-12-12T20:32:35.819+08:00），
-            // 再在前面加一遍 20261212 是重复信息；crash-latest.txt 的时间戳没重复，不动。
-            String line = "[" + tag + "] " + msg + "\n";
-            atomicWriteLogFile(warnFile, prev + line);
         } catch (Throwable ignored) {
         }
     }
