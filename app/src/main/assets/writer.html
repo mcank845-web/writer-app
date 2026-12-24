@@ -531,7 +531,7 @@
   // ---------------- 编辑器镜像层（textarea 负责输入，镜像层负责显示） ----------------
   // 硬约束：红字只存在于 #edMirror 的 <span class="hl"> 里，#ed.value 永远是纯正文，
   // 所以红字进不了字数统计、导出、备份、撤销栈。
-  const MIRROR_VIRTUAL_CHARS=20000;   // 超过这个字数改走窗口渲染
+  const MIRROR_VIRTUAL_CHARS=100000;   // v1.3.14 提高到 10 万字（6 万字级长章走全量渲染，消除测量盒误差）
   // 可视区前后各多渲染的段数：原 MIRROR_WINDOW_PAD=20，v1.3.7 起读开发者配置 windowSegments（默认 20）
   const mirrorState={mode:'full',composing:false,rafId:0,scrollRaf:0,widthKey:'',heights:[],tops:[],texts:[],totalH:0,measBox:null,retryCount:0};
 
@@ -1615,6 +1615,20 @@
   }
   function goShelfInternal(){ closeAiDrawer(); flushSave(); S.bookId=null; S.chId=null; renderShelf(); show(vShelf); }
   function goBookInternal(){ closeAiDrawer(); flushSave(); S.chId=null; renderBook(); show(vBook); }
+  function logCaretProbe(tag, segIdx, segsLen, caretTop, stBefore, stAfter){
+    try{
+      const line = '[CARET:'+tag+'] segIdx='+segIdx+' segs='+segsLen
+        +' caretTop='+Math.round(caretTop)
+        +' stBefore='+Math.round(stBefore)+' stAfter='+Math.round(stAfter)
+        +' stMax='+Math.round(Math.max(0,(ed.scrollHeight||0)-(ed.clientHeight||0)))
+        +' mirrorH='+Math.round(edMirrorEl&&edMirrorEl.getBoundingClientRect?edMirrorEl.getBoundingClientRect().height:0);
+      try{ console.log(line); }catch(e){}
+      if(hasNativeBridge() || window.__WRITER_BRIDGE__){
+        bridgeCall('logProbe', { tag:'CARET_'+String(tag||'caret'), line:line }).catch(function(){});
+      }
+    }catch(e){}
+  }
+
   function ensureCaretVisible(extraBottom){
     try{
       if(!vEdit || !vEdit.classList.contains('on') || !ed || !edMirrorEl || !ed.clientHeight) return;
@@ -1624,26 +1638,27 @@
       const before=ed.value.slice(0,pos);
       let segIdx=0;
       for(let i=0;i<before.length;i++){ if(before.charCodeAt(i)===10) segIdx++; }
-      let caretTop=0;
-      if(mirrorState.mode==='virtual' && Array.isArray(mirrorState.tops) && segIdx<mirrorState.tops.length){
-        caretTop=mirrorState.tops[segIdx];
-      }else{
-        const segs=edMirrorEl.querySelectorAll('.ed-p');
-        if(segs && segs.length){
-          const segEl=segs[Math.min(segIdx, segs.length-1)];
-          if(segEl) caretTop=segEl.offsetTop||0;
-        }else{
-          caretTop=segIdx*lineH;
-        }
-      }
+      const segs=edMirrorEl.querySelectorAll('.ed-p');
+      if(!segs || segIdx>=segs.length) return;   // 越界说明 DOM 未渲染完：这一帧不猜不滚
+      const caretTop=segs[segIdx].offsetTop||0;
       const caretBottom=caretTop+lineH;
-      const padExtra=(Number(extraBottom)>0)?Number(extraBottom):0;
-      const topLimit=ed.scrollTop+lineH;
-      const botLimit=ed.scrollTop+ed.clientHeight-lineH-padExtra;
+      const padExtra=(typeof extraBottom==='number' && isFinite(extraBottom) && extraBottom>0 && extraBottom<ed.clientHeight) ? extraBottom : 0;
+      const stBefore=ed.scrollTop||0;
+      const maxSt=Math.max(0,(ed.scrollHeight||0)-(ed.clientHeight||0));
+      const topLimit=stBefore+lineH;
+      const botLimit=stBefore+ed.clientHeight-lineH-padExtra;
       if(caretTop<topLimit){
-        ed.scrollTop=Math.max(0, caretTop-lineH);
+        const stAfter=Math.max(0, Math.min(maxSt, caretTop-lineH));
+        if(stAfter!==stBefore){
+          ed.scrollTop=stAfter;
+          logCaretProbe('up', segIdx, segs.length, caretTop, stBefore, stAfter);
+        }
       }else if(caretBottom>botLimit){
-        ed.scrollTop=Math.max(0, caretBottom+lineH+padExtra-ed.clientHeight);
+        const stAfter=Math.max(0, Math.min(maxSt, caretBottom+lineH+padExtra-ed.clientHeight));
+        if(stAfter!==stBefore){
+          ed.scrollTop=stAfter;
+          logCaretProbe('down', segIdx, segs.length, caretTop, stBefore, stAfter);
+        }
       }
     }catch(e){}
   }
@@ -3459,7 +3474,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.13（10313）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v1.3.14（10314）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -4925,7 +4940,7 @@
       mirrorSchedule();
       scheduleSave();
       renderEditStat(' · 未保存');
-      if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
+      if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
       else ensureCaretVisible();
     }
   });
@@ -4936,7 +4951,7 @@
     mirrorSchedule();
     if(hist.redo.length){ hist.redo.length=0; updateHistBtns(); }
     scheduleSave();
-    if(typeof requestAnimationFrame==='function') requestAnimationFrame(ensureCaretVisible);
+    if(typeof requestAnimationFrame==='function') requestAnimationFrame(function(){ ensureCaretVisible(); });
     else ensureCaretVisible();
   });
   ed.addEventListener('keyup', captureEditCtx);
@@ -4946,8 +4961,8 @@
     captureEditCtx();
     syncAppViewportHeight();
     logViewportProbe('focus');
-    setTimeout(ensureCaretVisible, 80);
-    setTimeout(ensureCaretVisible, 280);
+    setTimeout(function(){ ensureCaretVisible(); }, 80);
+    setTimeout(function(){ ensureCaretVisible(); }, 280);
   });
   ed.addEventListener('blur',function(){
     setTimeout(syncAppViewportHeight, 120);
