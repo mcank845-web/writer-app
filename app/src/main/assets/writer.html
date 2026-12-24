@@ -174,6 +174,9 @@
   .icon-swatch{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
     box-shadow:0 1px 4px rgba(0,0,0,.16)}
   .icon-swatch i{width:16px;height:16px;border-radius:4px;display:block}
+  .prov-pills{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+  .prov-pill{padding:5px 9px;font-size:12px;border-radius:8px;border:1px solid var(--bd);color:var(--sub);background:transparent}
+  .prov-pill.on{border-color:var(--acc);color:var(--fg);background:rgba(166,124,82,.14);font-weight:600}
 </style>
 </head>
 <body>
@@ -269,7 +272,7 @@
   };
   let _reqSeq = 1;
   const _pendingReqs = {};
-  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], appIcon:'a' };
+  const _memFallback = { books:[], chapters:{}, meta:{}, pending:null, aiCfg:{ hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 }, aiKey:'', aiSeen:{}, aiLedger:[], aiHistory:[], aiLastFail:null, appIcon:'a' };
   const _aiStreamState = {};
 
   window.__aiChunk = function(reqId, delta){
@@ -461,8 +464,10 @@
       return Promise.resolve(Object.assign({ ok:true }, _memFallback.aiCfg));
     }
     if(op==='aiSetCfg'){
-      if(p.baseUrl!==undefined) _memFallback.aiCfg.baseUrl = String(p.baseUrl||'').trim() || 'https://api.openai.com/v1';
-      if(p.model!==undefined) _memFallback.aiCfg.model = String(p.model||'').trim() || 'gpt-4o-mini';
+      if(p.provider!==undefined) _memFallback.aiCfg.provider = String(p.provider||'custom');
+      if(p.protocol!==undefined) _memFallback.aiCfg.protocol = p.protocol==='anthropic'?'anthropic':'openai';
+      if(p.baseUrl!==undefined) _memFallback.aiCfg.baseUrl = String(p.baseUrl||'').trim();
+      if(p.model!==undefined) _memFallback.aiCfg.model = String(p.model||'').trim() || 'deepseek-flash';
       if(p.timeoutSec!==undefined) _memFallback.aiCfg.timeoutSec = Number(p.timeoutSec)||90;
       if(p.maxIssues!==undefined) _memFallback.aiCfg.maxIssues = Number(p.maxIssues)||20;
       if(p.multiRound!==undefined) _memFallback.aiCfg.multiRound = !!p.multiRound;
@@ -477,6 +482,18 @@
         _memFallback.aiCfg.tail4 = k.length > 4 ? k.slice(-4) : '****';
       }
       return Promise.resolve(Object.assign({ ok:true }, _memFallback.aiCfg));
+    }
+    if(op==='aiListModels'){
+      const prov = (p && p.provider) || _memFallback.aiCfg.provider || 'deepseek';
+      const fb = (AI_PROVIDERS[prov] && AI_PROVIDERS[prov].fallbackModels) || [];
+      return Promise.resolve({ ok:false, fallback:true, status:0, models:fb.map(function(id){return {id:id,name:id};}), count:fb.length, message:'离线预览：已使用内置清单' });
+    }
+    if(op==='aiTestConn'){
+      if(!_memFallback.aiCfg.hasKey) return Promise.resolve({ ok:false, errKind:'no-key', status:0, error:'未配置 key，请先填写 API Key' });
+      return Promise.resolve({ ok:false, errKind:'offline', status:0, error:'离线预览模式无法访问外部模型接口' });
+    }
+    if(op==='aiGetLastFail'){
+      return Promise.resolve({ ok:true, fail:_memFallback.aiLastFail || null });
     }
     if(op==='aiGetSeen'){
       return Promise.resolve({ ok:true, items: (_memFallback.aiSeen[p.chapterId||''] || []).slice() });
@@ -2574,7 +2591,7 @@
     const card = document.createElement('div'); card.className='modal-card';
     card.style.maxWidth='560px';
     card.innerHTML =
-      '<h3>运行日志（files/writer_data/logs/）</h3>'+
+      '<h3>运行日志与失败详情（logs/ + last-fail.json）</h3>'+
       '<textarea id="logsText" readonly style="width:100%;height:260px;font-family:var(--ff);font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);resize:none"></textarea>'+
       '<div class="btns" style="flex-direction:row">'+
         '<button id="btnCopyLogs" class="pri">复制全部</button>'+
@@ -2604,6 +2621,60 @@
     });
   }
 
+  const AI_PROVIDERS = {
+    deepseek:  { name:'DeepSeek',  baseUrl:'https://api.deepseek.com', protocol:'openai', fallbackModels:['deepseek-flash','deepseek-v4-pro'] },
+    openai:    { name:'OpenAI',    baseUrl:'https://api.openai.com/v1', protocol:'openai', fallbackModels:['gpt-4.1','gpt-4.1-mini','gpt-4o','o4-mini'] },
+    anthropic: { name:'Anthropic', baseUrl:'https://api.anthropic.com', protocol:'anthropic', fallbackModels:['claude-sonnet-5','claude-opus-5','claude-haiku-4-5'] },
+    bailian:   { name:'阿里百炼',  baseUrl:'https://dashscope.aliyuncs.com/compatible-mode/v1', protocol:'openai', fallbackModels:['qwen-max','qwen-plus','qwen-turbo','qwen3-coder-plus'] },
+    custom:    { name:'自定义',    baseUrl:'', protocol:'openai', fallbackModels:[] }
+  };
+
+  function inferProviderByUrl(url){
+    const u = String(url||'').trim().replace(/\/+$/,'');
+    for(const k of ['deepseek','openai','anthropic','bailian']){
+      if(AI_PROVIDERS[k].baseUrl === u) return k;
+    }
+    return 'custom';
+  }
+
+  async function showLastFailModal(){
+    let r = null;
+    try{ r = await bridgeCall('aiGetLastFail', {}); }catch(e){}
+    const f = r && r.fail;
+    const text = f
+      ? ('时间：'+fmtTime(f.at)+'\n厂商：'+(f.provider||'')+'\n状态码：HTTP '+(f.status||0)+
+         '\n耗时：'+(f.ms||0)+' ms\n分类：'+(f.errKind||'')+'\n请求ID：'+(f.reqId||'')+
+         '\n摘要：'+(f.error||'')+'\n\n--- 原始响应前 8KB ---\n'+(f.rawHead||'(空)'))
+      : '暂无失败记录。';
+    const mask = document.createElement('div'); mask.className='mask'; mask.id='lastFailModal';
+    mask.style.alignItems='center'; mask.style.padding='14px';
+    const card = document.createElement('div'); card.className='modal-card';
+    card.style.maxWidth='560px';
+    card.innerHTML =
+      '<h3>最近一次请求失败详情（last-fail.json）</h3>'+
+      '<textarea id="failDetailText" readonly style="width:100%;height:260px;font-family:var(--ff);font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);resize:none"></textarea>'+
+      '<div class="btns" style="flex-direction:row">'+
+        '<button id="btnCopyFail" class="pri">复制详情</button>'+
+        '<button id="btnCloseFail">关闭</button>'+
+      '</div>';
+    mask.appendChild(card); document.body.appendChild(mask);
+    const ta = card.querySelector('#failDetailText');
+    ta.value = text;
+    card.addEventListener('click', function(e){ e.stopPropagation(); });
+    mask.addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnCloseFail').addEventListener('click', function(){ mask.remove(); });
+    card.querySelector('#btnCopyFail').addEventListener('click', async function(){
+      try{
+        if(navigator.clipboard && navigator.clipboard.writeText){
+          await navigator.clipboard.writeText(ta.value);
+          toast('已复制失败详情');
+          return;
+        }
+      }catch(e){}
+      try{ ta.select(); document.execCommand('copy'); toast('已复制失败详情'); }catch(e){ toast('请手动全选复制'); }
+    });
+  }
+
   async function openSettingsPage(){
     if(!setBodyEl) return;
     show(vSet);
@@ -2611,8 +2682,11 @@
     try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
     try{ led = await bridgeCall('aiLedger', { limit: 15 }); }catch(e){}
     try{ iconRes = await bridgeCall('getAppIcon', {}); }catch(e){}
-    aiCfg = aiCfg || { hasKey:false, tail4:'', baseUrl:'https://api.openai.com/v1', model:'gpt-4o-mini', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
+    aiCfg = aiCfg || { hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
     const activeIcon = (iconRes && iconRes.icon) ? iconRes.icon : 'a';
+    let curProvider = aiCfg.provider || inferProviderByUrl(aiCfg.baseUrl);
+    if(!AI_PROVIDERS[curProvider]) curProvider = 'custom';
+    let curProtocol = aiCfg.protocol || AI_PROVIDERS[curProvider].protocol;
 
     const keyLabel = aiCfg.hasKey ? ('已配置 ····' + (aiCfg.tail4 || '****')) : '未配置';
     const todayCost = Number(led && led.todayCost || 0).toFixed(4);
@@ -2620,21 +2694,37 @@
     const autoBakOn = !(S.cfg && S.cfg.autoBackup === false);
     const wsText = X.wsConnected ? ('已连接' + (X.wsLabel ? '（' + X.wsLabel + '）' : '')) : '未连接';
 
+    const provHtml = ['deepseek','openai','anthropic','bailian','custom'].map(function(k){
+      return '<button type="button" class="prov-pill'+(curProvider===k?' on':'')+'" data-prov="'+k+'">'+esc(AI_PROVIDERS[k].name)+'</button>';
+    }).join('');
+
     setBodyEl.innerHTML =
       '<div class="set-sec"><div class="set-sec-t">AI</div><div class="set-card">'+
-        '<div class="set-row"><label>接口地址</label><input class="ai-in" id="setAiUrl" type="text" placeholder="https://api.openai.com/v1"></div>'+
-        '<div class="set-row"><label>模型</label><input class="ai-in" id="setAiModel" type="text" placeholder="gpt-4o-mini"></div>'+
-        '<div class="set-row" id="setAiKeyRow" style="cursor:pointer"><label>API Key</label>'+
-          '<span id="setAiKeyLabel" style="flex:1;color:'+(aiCfg.hasKey?'var(--ok)':'var(--danger)')+'">'+esc(keyLabel)+'</span>'+
-          '<span style="font-size:12px;color:var(--sub)">点击修改 ›</span></div>'+
-        '<div class="set-row" id="setAiKeyEdit" style="display:none">'+
-          '<input class="ai-in" id="setAiKeyIn" type="password" autocomplete="off" placeholder="输入新 API Key（留空不改）">'+
-          '<button id="setAiKeySave" class="pri">保存</button>'+
-          (aiCfg.hasKey?'<button id="setAiKeyClr">清除</button>':'')+
-        '</div>'+
+        '<div class="set-row"><label>服务商</label><div class="prov-pills" id="setAiProviders">'+provHtml+'</div></div>'+
+        '<div class="set-row"><label>接口地址</label><input class="ai-in" id="setAiUrl" type="text" placeholder="https://api.deepseek.com"></div>'+
+        '<div class="set-row"><label>API Key</label>'+
+          '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">'+
+            '<div style="display:flex;align-items:center;gap:6px">'+
+              '<input class="ai-in" id="setAiKeyIn" type="password" autocomplete="off" placeholder="留空表示不修改">'+
+              (aiCfg.hasKey?'<button id="setAiKeyClr" style="font-size:12px;padding:6px 8px">清除</button>':'')+
+            '</div>'+
+            '<span id="setAiKeyLabel" style="font-size:12px;color:'+(aiCfg.hasKey?'var(--ok)':'var(--danger)')+'">'+esc(keyLabel)+'</span>'+
+          '</div></div>'+
+        '<div class="set-row"><label>获取模型</label><button id="setAiFetchModels">获取模型</button>'+
+          '<span id="setAiModelMsg" style="flex:1;font-size:12px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>'+
+        '<div class="set-row"><label>模型</label>'+
+          '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">'+
+            '<select id="setAiModelSel"></select>'+
+            '<input class="ai-in" id="setAiModel" type="text" placeholder="可手填模型名（自定义必填）">'+
+          '</div></div>'+
         '<div class="set-row"><label>多轮自检</label><label style="width:auto;flex:1;display:flex;align-items:center;gap:6px;color:var(--fg)">'+
           '<input id="setAiMulti" type="checkbox">开启（最多 3 轮，第 2/3 轮去重）</label></div>'+
-        '<div class="set-row"><label>累计花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+        '<div class="set-row"><label>花费</label><span id="setAiCost" style="flex:1;color:var(--sub)">今日 ¥'+todayCost+' / 累计 ¥'+totalCost+'（'+(led?led.totalCalls||0:0)+' 次）</span></div>'+
+        '<div class="set-row" style="gap:8px">'+
+          '<button id="setAiSave" class="pri" style="flex:1">保存 AI 设置</button>'+
+          '<button id="setAiTest" style="flex:1">测试连接</button>'+
+        '</div>'+
+        '<div class="set-row" id="setAiTestRow" style="display:none"><span id="setAiTestMsg" style="font-size:12.5px;color:var(--sub);line-height:1.5"></span></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">写作</div><div class="set-card">'+
@@ -2664,56 +2754,113 @@
         '<div class="set-row"><label>工作区</label><span id="setWsState" style="flex:1;color:'+(X.wsConnected?'var(--ok)':'var(--sub)')+';overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(wsText)+'</span>'+
           '<button id="setWsReauth">重新授权</button></div>'+
         '<div class="set-row"><label>备份</label><span style="flex:1;color:var(--sub)">导出书架全量备份</span><button id="setBakNow">立即备份</button></div>'+
-        '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与异常日志</span><button id="setViewLogs">查看日志</button></div>'+
+        '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.1（10301）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span style="flex:1">v1.3.2（10302）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>';
 
     // 绑定 AI 组
     const aiUrlIn = setBodyEl.querySelector('#setAiUrl');
     const aiModelIn = setBodyEl.querySelector('#setAiModel');
+    const aiModelSel = setBodyEl.querySelector('#setAiModelSel');
+    const aiModelMsg = setBodyEl.querySelector('#setAiModelMsg');
     const aiMultiIn = setBodyEl.querySelector('#setAiMulti');
-    aiUrlIn.value = aiCfg.baseUrl || 'https://api.openai.com/v1';
-    aiModelIn.value = aiCfg.model || 'gpt-4o-mini';
+    const aiKeyIn = setBodyEl.querySelector('#setAiKeyIn');
+    const aiTestRow = setBodyEl.querySelector('#setAiTestRow');
+    const aiTestMsg = setBodyEl.querySelector('#setAiTestMsg');
+
+    aiUrlIn.value = aiCfg.baseUrl || '';
+    aiModelIn.value = aiCfg.model || '';
     aiMultiIn.checked = !!aiCfg.multiRound;
 
-    async function saveAiPartial(extra){
-      const payload = Object.assign({
-        baseUrl: aiUrlIn.value.trim(),
-        model: aiModelIn.value.trim(),
-        multiRound: aiMultiIn.checked
-      }, extra || {});
-      const r = await bridgeCall('aiSetCfg', payload);
-      if(r && r.ok) toast('AI 设置已保存');
-      else toast((r && r.error) || '保存失败');
-      return r;
+    function fillModelDropdown(modelsList, selectCurrent){
+      const arr = Array.isArray(modelsList) ? modelsList : [];
+      const curVal = selectCurrent !== undefined ? selectCurrent : aiModelIn.value.trim();
+      let opts = arr.map(function(m){
+        const id = typeof m === 'string' ? m : (m.id || '');
+        const name = typeof m === 'string' ? m : (m.name || id);
+        return '<option value="'+esc(id)+'">'+esc(name)+'</option>';
+      });
+      opts.push('<option value="__manual__">手动输入…</option>');
+      aiModelSel.innerHTML = opts.join('');
+      const hasCur = arr.some(function(m){ return (typeof m==='string'?m:m.id) === curVal; });
+      if(hasCur){
+        aiModelSel.value = curVal;
+      } else {
+        aiModelSel.value = '__manual__';
+      }
     }
-    aiUrlIn.addEventListener('change', function(){ saveAiPartial(); });
-    aiModelIn.addEventListener('change', function(){ saveAiPartial(); });
-    aiMultiIn.addEventListener('change', function(){ saveAiPartial(); });
 
-    const keyRow = setBodyEl.querySelector('#setAiKeyRow');
-    const keyEdit = setBodyEl.querySelector('#setAiKeyEdit');
-    keyRow.addEventListener('click', function(){
-      keyEdit.style.display = keyEdit.style.display==='none' ? 'flex' : 'none';
-    });
-    const keySaveBtn = setBodyEl.querySelector('#setAiKeySave');
-    if(keySaveBtn) keySaveBtn.addEventListener('click', async function(){
-      const kv = setBodyEl.querySelector('#setAiKeyIn').value.trim();
-      const r = await saveAiPartial(kv ? { key: kv } : {});
-      setBodyEl.querySelector('#setAiKeyIn').value = '';
-      if(r && r.ok){
-        const lbl = setBodyEl.querySelector('#setAiKeyLabel');
-        if(lbl){
-          lbl.textContent = r.hasKey ? ('已配置 ····' + (r.tail4 || '****')) : '未配置';
-          lbl.style.color = r.hasKey ? 'var(--ok)' : 'var(--danger)';
+    function syncProviderPills(){
+      Array.prototype.forEach.call(setBodyEl.querySelectorAll('.prov-pill'), function(btn){
+        btn.classList.toggle('on', btn.dataset.prov === curProvider);
+      });
+    }
+
+    fillModelDropdown(AI_PROVIDERS[curProvider].fallbackModels, aiModelIn.value.trim());
+
+    Array.prototype.forEach.call(setBodyEl.querySelectorAll('.prov-pill'), function(btn){
+      btn.addEventListener('click', function(){
+        const pk = btn.dataset.prov;
+        curProvider = pk;
+        curProtocol = AI_PROVIDERS[pk].protocol;
+        if(pk !== 'custom'){
+          aiUrlIn.value = AI_PROVIDERS[pk].baseUrl;
+          const fb = AI_PROVIDERS[pk].fallbackModels;
+          fillModelDropdown(fb, fb[0] || '');
+          if(fb.length && (!aiModelIn.value.trim() || !fb.includes(aiModelIn.value.trim()))){
+            aiModelIn.value = fb[0];
+            aiModelSel.value = fb[0];
+          }
+        } else {
+          fillModelDropdown([], aiModelIn.value.trim());
         }
-        keyEdit.style.display = 'none';
+        syncProviderPills();
+        if(aiModelMsg) aiModelMsg.textContent = '';
+      });
+    });
+
+    aiUrlIn.addEventListener('input', function(){
+      curProvider = inferProviderByUrl(this.value);
+      curProtocol = AI_PROVIDERS[curProvider].protocol;
+      syncProviderPills();
+    });
+
+    aiModelSel.addEventListener('change', function(){
+      if(this.value !== '__manual__'){
+        aiModelIn.value = this.value;
+      } else {
+        aiModelIn.focus();
       }
     });
+    aiModelIn.addEventListener('input', function(){
+      const v = this.value.trim();
+      const match = Array.prototype.some.call(aiModelSel.options || [], function(o){ return o.value === v; });
+      aiModelSel.value = match ? v : '__manual__';
+    });
+
+    setBodyEl.querySelector('#setAiFetchModels').addEventListener('click', async function(){
+      if(aiModelMsg) aiModelMsg.textContent = '获取中…';
+      const payload = {
+        provider: curProvider,
+        protocol: curProtocol,
+        baseUrl: aiUrlIn.value.trim(),
+        key: aiKeyIn.value.trim()
+      };
+      const r = await bridgeCall('aiListModels', payload);
+      const list = (r && Array.isArray(r.models)) ? r.models : AI_PROVIDERS[curProvider].fallbackModels;
+      fillModelDropdown(list, aiModelIn.value.trim());
+      if(!aiModelIn.value.trim() && list.length){
+        const firstId = typeof list[0]==='string' ? list[0] : list[0].id;
+        aiModelIn.value = firstId;
+        aiModelSel.value = firstId;
+      }
+      if(aiModelMsg) aiModelMsg.textContent = (r && r.message) ? r.message : '已回填内置清单';
+    });
+
     const keyClrBtn = setBodyEl.querySelector('#setAiKeyClr');
     if(keyClrBtn) keyClrBtn.addEventListener('click', async function(){
       const r = await bridgeCall('aiSetCfg', { clearKey: true });
@@ -2722,6 +2869,63 @@
         if(lbl){ lbl.textContent='未配置'; lbl.style.color='var(--danger)'; }
         keyClrBtn.remove();
         toast('已清除 API Key');
+      }
+    });
+
+    setBodyEl.querySelector('#setAiSave').addEventListener('click', async function(){
+      const kv = aiKeyIn.value.trim();
+      const modelVal = aiModelIn.value.trim();
+      if(curProvider === 'custom' && !modelVal){
+        toast('自定义服务商请先填写模型名');
+        aiModelIn.focus();
+        return;
+      }
+      const payload = {
+        provider: curProvider,
+        protocol: curProtocol,
+        baseUrl: aiUrlIn.value.trim(),
+        model: modelVal,
+        multiRound: aiMultiIn.checked
+      };
+      if(kv) payload.key = kv;
+      const saved = await bridgeCall('aiSetCfg', payload);
+      aiKeyIn.value = '';
+      if(saved && saved.ok){
+        const lbl = setBodyEl.querySelector('#setAiKeyLabel');
+        if(lbl){
+          lbl.textContent = saved.hasKey ? ('已配置 ····' + (saved.tail4 || '****')) : '未配置';
+          lbl.style.color = saved.hasKey ? 'var(--ok)' : 'var(--danger)';
+        }
+        toast('AI 设置已保存');
+        // 保存后轻量连通性检查（仅提示不阻断保存）
+        if(saved.hasKey){
+          bridgeCall('aiListModels', { provider:saved.provider, protocol:saved.protocol, baseUrl:saved.baseUrl }).then(function(mr){
+            if(mr && mr.message && aiModelMsg) aiModelMsg.textContent = mr.message;
+            if(mr && !mr.ok && mr.status===401) toast('提示：' + mr.message);
+          }).catch(function(){});
+        }
+      } else {
+        toast((saved && saved.error) || '保存 AI 设置失败');
+      }
+    });
+
+    setBodyEl.querySelector('#setAiTest').addEventListener('click', async function(){
+      aiTestRow.style.display = 'flex';
+      aiTestMsg.style.color = 'var(--sub)';
+      aiTestMsg.textContent = '正在测试连接…';
+      const r = await bridgeCall('aiTestConn', {
+        provider: curProvider,
+        protocol: curProtocol,
+        baseUrl: aiUrlIn.value.trim(),
+        model: aiModelIn.value.trim(),
+        key: aiKeyIn.value.trim()
+      });
+      if(r && r.ok){
+        aiTestMsg.style.color = 'var(--ok)';
+        aiTestMsg.textContent = (r.message || '连接成功') + (r.reply ? (' · 回复：' + r.reply.slice(0, 30)) : '');
+      } else {
+        aiTestMsg.style.color = 'var(--danger)';
+        aiTestMsg.textContent = '连接失败[' + ((r&&r.errKind)||'err') + ']：' + ((r&&r.error)||'未知错误');
       }
     });
 
@@ -2999,7 +3203,10 @@
     if(aiState.running){
       statusHtml = '<div class="ai-status">正在流式接收响应（已收 '+aiState.streamChars+' 字）…</div>';
     } else if(aiState.error){
-      statusHtml = '<div class="ai-status err"><span>'+esc(aiState.error)+'</span>'+
+      const kindTag = aiState.errKind || 'err';
+      statusHtml = '<div class="ai-status err"><span>查病句失败：'+esc(kindTag)+'（已存至日志） · '+esc(aiState.error)+'</span>'+
+        '<button id="btnAiFailDetail">查看详情</button>'+
+        '<button id="btnAiRetry">重试</button>'+
         (aiState.errKind==='no-key'||aiState.errKind==='insufficient' ? '<button id="btnAiGoCfg">去配置 AI</button>' : '')+
         '</div>';
     } else if(!aiState.issues.length){
@@ -3043,7 +3250,11 @@
     const btnCfgTop = aiDrawerEl.querySelector('#btnAiCfgTop');
     if(btnCfgTop) btnCfgTop.addEventListener('click', function(){ openAiSettings(); });
     const btnGoCfg = aiDrawerEl.querySelector('#btnAiGoCfg');
-    if(btnGoCfg) btnGoCfg.addEventListener('click', function(){ openAiSettings(); });
+    if(btnGoCfg) btnGoCfg.addEventListener('click', function(){ openSettingsPage(); });
+    const btnFailDetail = aiDrawerEl.querySelector('#btnAiFailDetail');
+    if(btnFailDetail) btnFailDetail.addEventListener('click', function(){ showLastFailModal(); });
+    const btnRetry = aiDrawerEl.querySelector('#btnAiRetry');
+    if(btnRetry) btnRetry.addEventListener('click', function(){ openAiProofread(); });
     const btnRerun = aiDrawerEl.querySelector('#btnAiRerun');
     if(btnRerun) btnRerun.addEventListener('click', function(){ openAiProofread(); });
     const btnClose = aiDrawerEl.querySelector('#btnAiClose');

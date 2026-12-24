@@ -14,11 +14,13 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -26,12 +28,13 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 原生 AI 查病句通道与状态管理（v1.3.0 / 2.1 + 2.2 + 2.3）：
- * - files/ai/key.txt      API Key（仅单行纯文本，写入即设 600 权限，永不回传全量密钥给前端）
- * - files/ai/cfg.json     {baseUrl, model, timeoutSec, maxIssues, multiRound, inPricePer1k, outPricePer1k}
- * - files/ai/ledger.jsonl 成本记账，每行一条调用记录
- * - files/ai/seen.json    已报/已忽略清单（按 chapterId 分组，最多保留最近 20 章）
- * - files/memory/         本轮仅创建空目录占位，不写业务数据
+ * 原生 AI 查病句通道与状态管理（v1.3.2）：
+ * - 四家厂商预设 + 自定义（DeepSeek / OpenAI / Anthropic / 阿里百炼 / 自定义）
+ * - 双协议 Provider：OpenAiCompatProvider + AnthropicProvider
+ * - DeepSeek 兼容：thinking={"type":"disabled"} + response_format={"type":"json_object"} + max_tokens=4000（400 unknown/unsupported 自动降级重试一次）
+ * - 失败留痕：files/ai/last-fail.json（含前 8KB 原文） + logs/store-warn.log
+ * - 模型发现：GET models + 降级内置清单
+ * - files/memory/ 仍保持空目录，绝不写业务数据
  */
 public final class WriterAiService {
 
@@ -39,13 +42,16 @@ public final class WriterAiService {
         void onChunk(String reqId, String delta);
     }
 
-    public static final String DEFAULT_BASE_URL = "https://api.openai.com/v1";
-    public static final String DEFAULT_MODEL = "gpt-4o-mini";
+    public static final String DEFAULT_PROVIDER = "deepseek";
+    public static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
+    public static final String DEFAULT_MODEL = "deepseek-flash";
     public static final int DEFAULT_TIMEOUT_SEC = 90;
     public static final int DEFAULT_MAX_ISSUES = 20;
     public static final int CONNECT_TIMEOUT_MS = 15000;
+    public static final int MODELS_TIMEOUT_MS = 10000;
     public static final int MAX_SEEN_CHAPTERS = 20;
     public static final int MAX_HISTORY_ITEMS = 200;
+    public static final String ANTHROPIC_VERSION = "2023-06-01";
 
     public static final String SYSTEM_PROMPT =
             "你是中文校对。下面给出按 段号-句号 编号的正文。\n" +
@@ -57,6 +63,56 @@ public final class WriterAiService {
             Arrays.asList("错别字", "语病", "标点", "重复", "其他")
     );
 
+    static final class AiCfg {
+        String provider;
+        String protocol;
+        String baseUrl;
+        String model;
+        int timeoutSec;
+        int maxIssues;
+        boolean multiRound;
+        double inPricePer1k;
+        double outPricePer1k;
+    }
+
+    static final class ModelItem {
+        final String id;
+        final String name;
+
+        ModelItem(String id, String name) {
+            this.id = id;
+            this.name = (name == null || name.isEmpty()) ? id : name;
+        }
+    }
+
+    static final class ProviderException extends Exception {
+        final int status;
+        final String errKind;
+        final String rawBody;
+
+        ProviderException(int status, String errKind, String message, String rawBody) {
+            super(message);
+            this.status = status;
+            this.errKind = errKind;
+            this.rawBody = rawBody == null ? "" : rawBody;
+        }
+    }
+
+    interface ChatProvider {
+        String chatStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                String userText,
+                int maxTokens,
+                boolean jsonMode,
+                StreamCallback cb,
+                String reqId
+        ) throws ProviderException, IOException;
+
+        List<ModelItem> listModels(AiCfg cfg, String key) throws ProviderException, IOException;
+    }
+
     private final File aiDir;
     private final File memoryDir;
     private final File logRootDir;
@@ -65,7 +121,11 @@ public final class WriterAiService {
     private final File ledgerFile;
     private final File seenFile;
     private final File historyFile;
+    private final File lastFailFile;
     private final Object aiLock = new Object();
+
+    private final ChatProvider openAiProvider = new OpenAiCompatProvider();
+    private final ChatProvider anthropicProvider = new AnthropicProvider();
 
     public WriterAiService(File appFilesDir, File logRootDir) {
         this.aiDir = new File(appFilesDir, "ai");
@@ -76,6 +136,7 @@ public final class WriterAiService {
         this.ledgerFile = new File(aiDir, "ledger.jsonl");
         this.seenFile = new File(aiDir, "seen.json");
         this.historyFile = new File(aiDir, "history.json");
+        this.lastFailFile = new File(aiDir, "last-fail.json");
         ensureDirs();
     }
 
@@ -83,7 +144,6 @@ public final class WriterAiService {
         try {
             AtomicFileOps.ensureDir(aiDir);
             restrictOwnerOnly(aiDir, true);
-            // 预留给 2.5 轮的记忆库空目录（本轮严禁写入任何业务文件）
             AtomicFileOps.ensureDir(memoryDir);
         } catch (IOException ignored) {
         }
@@ -96,9 +156,7 @@ public final class WriterAiService {
             f.setReadable(true, true);
             f.setWritable(false, false);
             f.setWritable(true, true);
-            if (!isDir) {
-                f.setExecutable(false, false);
-            }
+            if (!isDir) f.setExecutable(false, false);
         } catch (Throwable ignored) {
         }
         try {
@@ -110,13 +168,54 @@ public final class WriterAiService {
         }
     }
 
+    private static String presetUrlFor(String provider) {
+        if ("deepseek".equals(provider)) return "https://api.deepseek.com";
+        if ("openai".equals(provider)) return "https://api.openai.com/v1";
+        if ("anthropic".equals(provider)) return "https://api.anthropic.com";
+        if ("bailian".equals(provider)) return "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        return "";
+    }
+
+    private static String presetProtocolFor(String provider) {
+        return "anthropic".equals(provider) ? "anthropic" : "openai";
+    }
+
+    static List<ModelItem> fallbackModelsFor(String provider) {
+        List<ModelItem> list = new ArrayList<>();
+        String[] ids;
+        if ("deepseek".equals(provider)) {
+            ids = new String[]{"deepseek-flash", "deepseek-v4-pro"};
+        } else if ("openai".equals(provider)) {
+            ids = new String[]{"gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"};
+        } else if ("anthropic".equals(provider)) {
+            ids = new String[]{"claude-sonnet-5", "claude-opus-5", "claude-haiku-4-5"};
+        } else if ("bailian".equals(provider)) {
+            ids = new String[]{"qwen-max", "qwen-plus", "qwen-turbo", "qwen3-coder-plus"};
+        } else {
+            ids = new String[0];
+        }
+        for (String id : ids) list.add(new ModelItem(id, id));
+        return list;
+    }
+
+    private static String inferProvider(String explicitProvider, String baseUrl) {
+        String normUrl = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        if ("https://api.deepseek.com".equals(normUrl)) return "deepseek";
+        if ("https://api.openai.com/v1".equals(normUrl)) return "openai";
+        if ("https://api.anthropic.com".equals(normUrl)) return "anthropic";
+        if ("https://dashscope.aliyuncs.com/compatible-mode/v1".equals(normUrl)) return "bailian";
+        if ("anthropic".equals(explicitProvider) && !normUrl.isEmpty()) return "anthropic";
+        if ("custom".equals(explicitProvider)) return "custom";
+        if (!normUrl.isEmpty()) return "custom";
+        return explicitProvider == null || explicitProvider.isEmpty() ? DEFAULT_PROVIDER : explicitProvider;
+    }
+
     private String readKey() {
         synchronized (aiLock) {
             if (!keyFile.exists() || !keyFile.isFile()) return "";
             try {
                 String raw = new String(AtomicFileOps.readAllBytes(keyFile), StandardCharsets.UTF_8);
-                raw = AtomicFileOps.stripUtf8Bom(raw).replace("\r", "").replace("\n", "").trim();
-                return raw;
+                return AtomicFileOps.stripUtf8Bom(raw).replace("\r", "").replace("\n", "").trim();
             } catch (Exception e) {
                 return "";
             }
@@ -133,6 +232,8 @@ public final class WriterAiService {
         synchronized (aiLock) {
             JSONObject def = new JSONObject();
             try {
+                def.put("provider", DEFAULT_PROVIDER);
+                def.put("protocol", "openai");
                 def.put("baseUrl", DEFAULT_BASE_URL);
                 def.put("model", DEFAULT_MODEL);
                 def.put("timeoutSec", DEFAULT_TIMEOUT_SEC);
@@ -142,9 +243,7 @@ public final class WriterAiService {
                 def.put("outPricePer1k", 0.002d);
             } catch (JSONException ignored) {
             }
-            if (!cfgFile.exists() || !cfgFile.isFile()) {
-                return def;
-            }
+            if (!cfgFile.exists() || !cfgFile.isFile()) return def;
             AtomicFileOps.ReadResult rr = AtomicFileOps.atomicReadWithFallback(cfgFile, text -> {
                 try {
                     new JSONObject(text);
@@ -157,6 +256,11 @@ public final class WriterAiService {
             try {
                 JSONObject saved = new JSONObject(rr.text);
                 if (saved.has("baseUrl")) def.put("baseUrl", saved.optString("baseUrl", DEFAULT_BASE_URL));
+                String p = inferProvider(saved.optString("provider", ""), def.optString("baseUrl", ""));
+                def.put("provider", p);
+                String proto = saved.optString("protocol", "");
+                if (!"anthropic".equals(proto) && !"openai".equals(proto)) proto = presetProtocolFor(p);
+                def.put("protocol", proto);
                 if (saved.has("model")) def.put("model", saved.optString("model", DEFAULT_MODEL));
                 if (saved.has("timeoutSec")) def.put("timeoutSec", Math.max(15, Math.min(300, saved.optInt("timeoutSec", DEFAULT_TIMEOUT_SEC))));
                 if (saved.has("maxIssues")) def.put("maxIssues", Math.max(1, Math.min(50, saved.optInt("maxIssues", DEFAULT_MAX_ISSUES))));
@@ -169,6 +273,49 @@ public final class WriterAiService {
         }
     }
 
+    private AiCfg toAiCfg(JSONObject cfg, JSONObject overridePayload) {
+        AiCfg out = new AiCfg();
+        String baseUrl = cfg.optString("baseUrl", DEFAULT_BASE_URL).trim();
+        String provider = cfg.optString("provider", DEFAULT_PROVIDER);
+        String protocol = cfg.optString("protocol", presetProtocolFor(provider));
+        String model = cfg.optString("model", DEFAULT_MODEL).trim();
+        if (overridePayload != null) {
+            if (overridePayload.has("baseUrl")) {
+                baseUrl = overridePayload.optString("baseUrl", "").trim().replaceAll("/+$", "");
+            }
+            if (overridePayload.has("provider")) {
+                provider = overridePayload.optString("provider", provider);
+            }
+            if (overridePayload.has("protocol")) {
+                protocol = overridePayload.optString("protocol", protocol);
+            } else {
+                protocol = presetProtocolFor(provider);
+            }
+            if (overridePayload.has("model")) {
+                String m = overridePayload.optString("model", "").trim();
+                if (!m.isEmpty()) model = m;
+            }
+        }
+        provider = inferProvider(provider, baseUrl);
+        if (!"anthropic".equals(protocol) && !"openai".equals(protocol)) {
+            protocol = presetProtocolFor(provider);
+        }
+        out.provider = provider;
+        out.protocol = protocol;
+        out.baseUrl = baseUrl;
+        out.model = model;
+        out.timeoutSec = Math.max(15, Math.min(300, cfg.optInt("timeoutSec", DEFAULT_TIMEOUT_SEC)));
+        out.maxIssues = Math.max(1, Math.min(50, cfg.optInt("maxIssues", DEFAULT_MAX_ISSUES)));
+        out.multiRound = cfg.optBoolean("multiRound", false);
+        out.inPricePer1k = cfg.optDouble("inPricePer1k", 0.001d);
+        out.outPricePer1k = cfg.optDouble("outPricePer1k", 0.002d);
+        return out;
+    }
+
+    private ChatProvider providerFor(AiCfg cfg) {
+        return "anthropic".equals(cfg.protocol) ? anthropicProvider : openAiProvider;
+    }
+
     /** 前端安全读取配置：绝不返回完整 API key，只返回 hasKey 与 tail4。 */
     public JSONObject aiGetCfg() {
         synchronized (aiLock) {
@@ -179,6 +326,8 @@ public final class WriterAiService {
                 out.put("ok", true);
                 out.put("hasKey", !key.isEmpty());
                 out.put("tail4", computeTail4(key));
+                out.put("provider", cfg.optString("provider", DEFAULT_PROVIDER));
+                out.put("protocol", cfg.optString("protocol", "openai"));
                 out.put("baseUrl", cfg.optString("baseUrl", DEFAULT_BASE_URL));
                 out.put("model", cfg.optString("model", DEFAULT_MODEL));
                 out.put("timeoutSec", cfg.optInt("timeoutSec", DEFAULT_TIMEOUT_SEC));
@@ -201,7 +350,16 @@ public final class WriterAiService {
                 if (payload != null) {
                     if (payload.has("baseUrl")) {
                         String u = payload.optString("baseUrl", "").trim().replaceAll("/+$", "");
-                        cfg.put("baseUrl", u.isEmpty() ? DEFAULT_BASE_URL : u);
+                        cfg.put("baseUrl", u);
+                    }
+                    String reqProvider = payload.optString("provider", cfg.optString("provider", DEFAULT_PROVIDER));
+                    String resolvedProvider = inferProvider(reqProvider, cfg.optString("baseUrl", ""));
+                    cfg.put("provider", resolvedProvider);
+                    if (payload.has("protocol")) {
+                        String pr = payload.optString("protocol", "openai");
+                        cfg.put("protocol", "anthropic".equals(pr) ? "anthropic" : "openai");
+                    } else {
+                        cfg.put("protocol", presetProtocolFor(resolvedProvider));
                     }
                     if (payload.has("model")) {
                         String m = payload.optString("model", "").trim();
@@ -247,17 +405,130 @@ public final class WriterAiService {
         }
     }
 
-    /** 发起一次查病句请求（OpenAI 兼容 SSE 流式，按五分类故障区分 + 全程记账）。 */
+    /** 模型发现（失败不崩，自动回填厂商内置常用模型清单）。 */
+    public JSONObject aiListModels(JSONObject payload) {
+        AiCfg cfg = toAiCfg(readCfgObject(), payload);
+        String key = (payload != null && payload.has("key") && !payload.optString("key", "").trim().isEmpty())
+                ? payload.optString("key", "").replace("\r", "").replace("\n", "").trim()
+                : readKey();
+        List<ModelItem> fallback = fallbackModelsFor(cfg.provider);
+
+        if (key.isEmpty()) {
+            return buildModelsResult(false, true, 0, fallback, "未配置 key，已使用内置清单");
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            return buildModelsResult(false, true, 0, fallback, "接口地址为空，可手动填写模型名");
+        }
+
+        try {
+            List<ModelItem> remote = providerFor(cfg).listModels(cfg, key);
+            if (remote == null || remote.isEmpty()) {
+                return buildModelsResult(false, true, 200, fallback, "模型列表为空，已使用内置清单");
+            }
+            return buildModelsResult(true, false, 200, remote, "已获取 " + remote.size() + " 个模型");
+        } catch (ProviderException pe) {
+            String msg;
+            if (pe.status == 401 || pe.status == 403) {
+                msg = "key 无效，或与区域不匹配";
+            } else if (pe.status == 404 || pe.status == 405) {
+                msg = "该服务不支持模型列表，已使用内置清单";
+            } else {
+                msg = "获取模型失败（HTTP " + pe.status + "），已使用内置清单";
+            }
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_MODELS_ERR",
+                    "provider=" + cfg.provider + " status=" + pe.status + " msg=" + msg);
+            return buildModelsResult(false, true, pe.status, fallback, msg);
+        } catch (SocketTimeoutException te) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_MODELS_TIMEOUT", "provider=" + cfg.provider);
+            return buildModelsResult(false, true, 0, fallback, "网络超时，可手动填写模型名");
+        } catch (IOException ioe) {
+            AtomicFileOps.writeWarnLog(logRootDir, "AI_MODELS_IO", "provider=" + cfg.provider + " err=" + ioe.getMessage());
+            return buildModelsResult(false, true, 0, fallback, "网络异常，可手动填写模型名");
+        }
+    }
+
+    private static JSONObject buildModelsResult(
+            boolean ok,
+            boolean fallback,
+            int status,
+            List<ModelItem> list,
+            String message
+    ) {
+        JSONObject out = new JSONObject();
+        JSONArray arr = new JSONArray();
+        for (ModelItem m : list) {
+            try {
+                arr.put(new JSONObject().put("id", m.id).put("name", m.name));
+            } catch (JSONException ignored) {
+            }
+        }
+        try {
+            out.put("ok", ok);
+            out.put("fallback", fallback);
+            out.put("status", status);
+            out.put("models", arr);
+            out.put("count", arr.length());
+            out.put("message", message);
+        } catch (JSONException ignored) {
+        }
+        return out;
+    }
+
+    /** 极短测试连接（"回复 OK"），按五分类返回结果并在失败时写 last-fail.json。 */
+    public JSONObject aiTestConn(JSONObject payload) {
+        long t0 = System.currentTimeMillis();
+        AiCfg cfg = toAiCfg(readCfgObject(), payload);
+        String key = (payload != null && payload.has("key") && !payload.optString("key", "").trim().isEmpty())
+                ? payload.optString("key", "").replace("\r", "").replace("\n", "").trim()
+                : readKey();
+        if (key.isEmpty()) {
+            return buildFailureResult("no-key", 0, "未配置 key，请先填写 API Key", null, false);
+        }
+        if (cfg.baseUrl.isEmpty()) {
+            return buildFailureResult("offline", 0, "接口地址（Base URL）未填写", null, false);
+        }
+        if (cfg.model.isEmpty()) {
+            return buildFailureResult("rejected", 400, "模型名不能为空", null, false);
+        }
+
+        try {
+            String reply = providerFor(cfg).chatStream(
+                    cfg, key, "你是连通性测试助手。", "回复 OK", 32, false, null, "test_conn");
+            long ms = System.currentTimeMillis() - t0;
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            ok.put("ms", ms);
+            ok.put("reply", reply == null ? "" : reply.trim());
+            ok.put("message", "连接成功（耗时 " + ms + "ms）");
+            return ok;
+        } catch (ProviderException pe) {
+            long ms = System.currentTimeMillis() - t0;
+            writeLastFail(cfg.provider, pe.status, "test_conn", ms, pe.errKind, pe.getMessage(), pe.rawBody);
+            return buildFailureResult(pe.errKind, pe.status, pe.getMessage(), null, true);
+        } catch (SocketTimeoutException te) {
+            long ms = System.currentTimeMillis() - t0;
+            String msg = "网络请求超时（offline）";
+            writeLastFail(cfg.provider, 0, "test_conn", ms, "offline", msg, String.valueOf(te.getMessage()));
+            return buildFailureResult("offline", 0, msg, null, true);
+        } catch (IOException ioe) {
+            long ms = System.currentTimeMillis() - t0;
+            String msg = "网络连接异常（offline）：" + ioe.getMessage();
+            writeLastFail(cfg.provider, 0, "test_conn", ms, "offline", msg, String.valueOf(ioe.getMessage()));
+            return buildFailureResult("offline", 0, msg, null, true);
+        } catch (Exception e) {
+            long ms = System.currentTimeMillis() - t0;
+            String msg = "请求异常：" + e.getMessage();
+            writeLastFail(cfg.provider, 0, "test_conn", ms, "offline", msg, String.valueOf(e.getMessage()));
+            return buildFailureResult("offline", 0, msg, null, true);
+        }
+    }
+
+    /** 发起一次查病句请求（OpenAI 兼容 / Anthropic 双协议流式，失败留痕 last-fail.json + 记账）。 */
     public JSONObject aiCheck(JSONObject payload, StreamCallback callback) {
+        long t0 = System.currentTimeMillis();
         String reqId = payload != null ? payload.optString("reqId", "") : "";
         String chapterId = payload != null ? payload.optString("chapterId", "") : "";
-        JSONObject cfg = readCfgObject();
-        String baseUrl = cfg.optString("baseUrl", DEFAULT_BASE_URL).trim();
-        String model = cfg.optString("model", DEFAULT_MODEL).trim();
-        int timeoutSec = Math.max(15, Math.min(300, cfg.optInt("timeoutSec", DEFAULT_TIMEOUT_SEC)));
-        int maxIssues = Math.max(1, Math.min(50, cfg.optInt("maxIssues", DEFAULT_MAX_ISSUES)));
-        double inPrice = cfg.optDouble("inPricePer1k", 0.001d);
-        double outPrice = cfg.optDouble("outPricePer1k", 0.002d);
+        AiCfg cfg = toAiCfg(readCfgObject(), null);
 
         JSONArray sentences = payload != null ? payload.optJSONArray("sentences") : null;
         JSONArray seenArr = payload != null ? payload.optJSONArray("seen") : null;
@@ -270,182 +541,544 @@ public final class WriterAiService {
 
         String key = readKey();
         if (key.isEmpty()) {
-            // 红线：没配置 key 时绝不创建连接、绝不发网络请求，直接写诊断日志并记账
             AtomicFileOps.writeWarnLog(logRootDir, "AI_NO_KEY",
                     "未配置 key，已阻止网络请求 chapterId=" + chapterId + " round=" + round);
-            JSONObject usage = buildAndAppendLedger(chapterId, model, promptChars, 0, inPrice, outPrice, false, "no-key");
-            return buildFailureResult("no-key", "未配置 key，请先到「AI 设置」填写 API Key", usage);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "no-key");
+            return buildFailureResult("no-key", 0, "未配置 key，请先到「设置 → AI」填写 API Key", usage, false);
         }
 
-        if (baseUrl.isEmpty()) {
-            JSONObject usage = buildAndAppendLedger(chapterId, model, promptChars, 0, inPrice, outPrice, false, "offline");
-            return buildFailureResult("offline", "接口地址（Base URL）未填写，请到「AI 设置」检查", usage);
+        if (cfg.baseUrl.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, "接口地址（Base URL）未填写，请到「设置 → AI」检查", usage, false);
         }
 
-        String endpoint = baseUrl.replaceAll("/+$", "");
-        if (!endpoint.endsWith("/chat/completions")) {
-            endpoint = endpoint + "/chat/completions";
+        if (cfg.model.isEmpty()) {
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, 0, cfg.inPricePer1k, cfg.outPricePer1k, false, "rejected");
+            return buildFailureResult("rejected", 400, "未指定模型名，请先到「设置 → AI」选择或输入模型", usage, false);
         }
 
-        HttpURLConnection conn = null;
-        StringBuilder replyBuf = new StringBuilder();
+        String replyText = "";
         try {
-            URL url = new URL(endpoint);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(timeoutSec * 1000);
-            conn.setDoInput(true);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Authorization", "Bearer " + key);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("Accept", "text/event-stream");
-
-            JSONObject body = new JSONObject();
-            body.put("model", model);
-            JSONArray msgs = new JSONArray();
-            msgs.put(new JSONObject().put("role", "system").put("content", SYSTEM_PROMPT));
-            msgs.put(new JSONObject().put("role", "user").put("content", userPrompt));
-            body.put("messages", msgs);
-            body.put("stream", true);
-            body.put("temperature", 0.2d);
-            body.put("max_tokens", 2000);
-
-            byte[] reqBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(reqBytes);
-                os.flush();
-            }
-
-            int status = conn.getResponseCode();
-            if (status < 200 || status >= 300) {
-                String errBody = readStreamLimited(conn.getErrorStream(), 16384);
-                FailureInfo fi = classifyHttpFailure(status, errBody);
-                AtomicFileOps.writeWarnLog(logRootDir, "AI_HTTP_" + status,
-                        "kind=" + fi.errKind + " model=" + model + " msg=" + fi.message);
-                JSONObject usage = buildAndAppendLedger(chapterId, model, promptChars, 0, inPrice, outPrice, false, fi.errKind);
-                return buildFailureResult(fi.errKind, fi.message, usage);
-            }
-
-            // 解析 SSE 流
-            InputStream is = conn.getInputStream();
-            StringBuilder nonSseBuf = new StringBuilder();
-            boolean sawSsePrefix = false;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String trimmed = line.trim();
-                    if (trimmed.isEmpty() || trimmed.startsWith(":")) {
-                        continue;
-                    }
-                    if (trimmed.startsWith("data:")) {
-                        sawSsePrefix = true;
-                        String data = trimmed.substring(5).trim();
-                        if ("[DONE]".equals(data)) {
-                            break;
-                        }
-                        if (data.isEmpty()) continue;
-                        JSONObject ev = new JSONObject(data);
-                        if (ev.has("error") && !ev.isNull("error")) {
-                            String errText = ev.opt("error").toString();
-                            FailureInfo fi = classifyHttpFailure(400, errText);
-                            JSONObject usage = buildAndAppendLedger(
-                                    chapterId, model, promptChars, replyBuf.length(), inPrice, outPrice, false, fi.errKind);
-                            return buildFailureResult(fi.errKind, fi.message, usage);
-                        }
-                        JSONArray choices = ev.optJSONArray("choices");
-                        if (choices != null && choices.length() > 0) {
-                            JSONObject ch0 = choices.optJSONObject(0);
-                            if (ch0 != null) {
-                                JSONObject deltaObj = ch0.optJSONObject("delta");
-                                if (deltaObj != null && deltaObj.has("content") && !deltaObj.isNull("content")) {
-                                    String piece = deltaObj.optString("content", "");
-                                    if (!piece.isEmpty()) {
-                                        replyBuf.append(piece);
-                                        if (callback != null) {
-                                            callback.onChunk(reqId, piece);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if (!sawSsePrefix) {
-                        nonSseBuf.append(trimmed).append('\n');
-                    }
-                }
-            }
-
-            if (!sawSsePrefix && nonSseBuf.length() > 0) {
-                String whole = nonSseBuf.toString().trim();
-                try {
-                    JSONObject obj = new JSONObject(whole);
-                    if (obj.has("error") && !obj.isNull("error")) {
-                        FailureInfo fi = classifyHttpFailure(400, whole);
-                        JSONObject usage = buildAndAppendLedger(chapterId, model, promptChars, 0, inPrice, outPrice, false, fi.errKind);
-                        return buildFailureResult(fi.errKind, fi.message, usage);
-                    }
-                    JSONArray choices = obj.optJSONArray("choices");
-                    if (choices != null && choices.length() > 0) {
-                        JSONObject ch0 = choices.optJSONObject(0);
-                        JSONObject msg = ch0 != null ? ch0.optJSONObject("message") : null;
-                        String content = msg != null ? msg.optString("content", "") : "";
-                        if (!content.isEmpty()) {
-                            replyBuf.append(content);
-                            if (callback != null) {
-                                callback.onChunk(reqId, content);
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                    replyBuf.append(whole);
-                }
-            }
-
-            String replyText = replyBuf.toString();
+            replyText = providerFor(cfg).chatStream(
+                    cfg, key, SYSTEM_PROMPT, userPrompt, 4000, true, callback, reqId);
             int replyChars = replyText.length();
+            long elapsedMs = System.currentTimeMillis() - t0;
 
-            JSONArray issues = parseAndNormalizeIssues(replyText, validKeys, maxIssues);
+            JSONArray issues = parseAndNormalizeIssues(replyText, validKeys, cfg.maxIssues);
             if (issues == null) {
-                String snippet = replyText.length() > 400 ? replyText.substring(0, 400) : replyText;
-                AtomicFileOps.writeWarnLog(logRootDir, "AI_BAD_FORMAT",
-                        "模型返回格式不对 snippet=" + snippet.replace('\n', ' '));
+                writeLastFail(cfg.provider, 200, reqId, elapsedMs, "bad-format", "模型返回格式不对", replyText);
                 JSONObject usage = buildAndAppendLedger(
-                        chapterId, model, promptChars, replyChars, inPrice, outPrice, false, "bad-format");
-                return buildFailureResult("bad-format", "模型返回格式不对，请重试或检查模型", usage);
+                        chapterId, cfg.model, promptChars, replyChars, cfg.inPricePer1k, cfg.outPricePer1k, false, "bad-format");
+                return buildFailureResult("bad-format", 200, "模型返回格式不对", usage, true);
             }
 
             JSONObject usage = buildAndAppendLedger(
-                    chapterId, model, promptChars, replyChars, inPrice, outPrice, true, null);
+                    chapterId, cfg.model, promptChars, replyChars, cfg.inPricePer1k, cfg.outPricePer1k, true, null);
             JSONObject ok = new JSONObject();
             ok.put("ok", true);
             ok.put("issues", issues);
             ok.put("usage", usage);
             ok.put("error", JSONObject.NULL);
             return ok;
+        } catch (ProviderException pe) {
+            long elapsedMs = System.currentTimeMillis() - t0;
+            writeLastFail(cfg.provider, pe.status, reqId, elapsedMs, pe.errKind, pe.getMessage(), pe.rawBody);
+            JSONObject usage = buildAndAppendLedger(
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, pe.errKind);
+            return buildFailureResult(pe.errKind, pe.status, pe.getMessage(), usage, true);
         } catch (SocketTimeoutException te) {
-            AtomicFileOps.writeWarnLog(logRootDir, "AI_TIMEOUT", "超时：" + te.getMessage());
+            long elapsedMs = System.currentTimeMillis() - t0;
+            String msg = "网络请求超时（offline），请检查网络或调大超时秒数";
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, String.valueOf(te.getMessage()));
             JSONObject usage = buildAndAppendLedger(
-                    chapterId, model, promptChars, replyBuf.length(), inPrice, outPrice, false, "offline");
-            return buildFailureResult("offline", "网络请求超时（offline），请检查网络或调大超时秒数", usage);
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
         } catch (IOException ioe) {
-            String msg = ioe.getMessage() == null ? ioe.getClass().getSimpleName() : ioe.getMessage();
-            AtomicFileOps.writeWarnLog(logRootDir, "AI_OFFLINE", "网络异常：" + msg);
+            long elapsedMs = System.currentTimeMillis() - t0;
+            String errM = ioe.getMessage() == null ? ioe.getClass().getSimpleName() : ioe.getMessage();
+            String msg = "网络连接异常或域名不可达（offline）：" + errM;
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, errM);
             JSONObject usage = buildAndAppendLedger(
-                    chapterId, model, promptChars, replyBuf.length(), inPrice, outPrice, false, "offline");
-            return buildFailureResult("offline", "网络连接异常或域名不可达（offline）：" + msg, usage);
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
         } catch (Exception e) {
+            long elapsedMs = System.currentTimeMillis() - t0;
             AtomicFileOps.writeCrashLog(logRootDir, e);
-            String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String errM = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String msg = "请求异常（offline）：" + errM;
+            writeLastFail(cfg.provider, 0, reqId, elapsedMs, "offline", msg, errM);
             JSONObject usage = buildAndAppendLedger(
-                    chapterId, model, promptChars, replyBuf.length(), inPrice, outPrice, false, "offline");
-            return buildFailureResult("offline", "请求异常（offline）：" + msg, usage);
-        } finally {
-            if (conn != null) {
+                    chapterId, cfg.model, promptChars, replyText.length(), cfg.inPricePer1k, cfg.outPricePer1k, false, "offline");
+            return buildFailureResult("offline", 0, msg, usage, true);
+        }
+    }
+
+    private void writeLastFail(
+            String provider,
+            int status,
+            String reqId,
+            long ms,
+            String errKind,
+            String errorMsg,
+            String rawHead
+    ) {
+        String safeRaw = rawHead == null ? "" : rawHead;
+        if (safeRaw.length() > 8192) {
+            safeRaw = safeRaw.substring(0, 8192);
+        }
+        String raw200 = safeRaw.replace('\r', ' ').replace('\n', ' ');
+        if (raw200.length() > 200) {
+            raw200 = raw200.substring(0, 200);
+        }
+        AtomicFileOps.writeWarnLog(logRootDir, "AI_FAIL",
+                provider + " | HTTP " + status + " | " + ms + "ms | " + errKind + " | " + raw200);
+
+        synchronized (aiLock) {
+            try {
+                ensureDirs();
+                JSONObject obj = new JSONObject();
+                obj.put("at", System.currentTimeMillis());
+                obj.put("provider", provider == null ? "" : provider);
+                obj.put("status", status);
+                obj.put("reqId", reqId == null ? "" : reqId);
+                obj.put("ms", ms);
+                obj.put("errKind", errKind == null ? "" : errKind);
+                obj.put("error", errorMsg == null ? "" : errorMsg);
+                obj.put("rawHead", safeRaw);
+                AtomicFileOps.atomicWriteUtf8(lastFailFile, obj.toString());
+            } catch (Exception e) {
+                AtomicFileOps.writeCrashLog(logRootDir, e);
+            }
+        }
+    }
+
+    public JSONObject aiGetLastFail() {
+        synchronized (aiLock) {
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ok", true);
+                if (!lastFailFile.exists() || !lastFailFile.isFile()) {
+                    out.put("fail", JSONObject.NULL);
+                    return out;
+                }
+                String raw = new String(AtomicFileOps.readAllBytes(lastFailFile), StandardCharsets.UTF_8);
+                out.put("fail", new JSONObject(AtomicFileOps.stripUtf8Bom(raw)));
+                return out;
+            } catch (Exception e) {
                 try {
-                    conn.disconnect();
-                } catch (Throwable ignored) {
+                    out.put("ok", true);
+                    out.put("fail", JSONObject.NULL);
+                } catch (JSONException ignored) {
+                }
+                return out;
+            }
+        }
+    }
+
+    /** 3.1 OpenAI 兼容协议实现（DeepSeek / OpenAI / 阿里百炼 / 自定义）。 */
+    private static final class OpenAiCompatProvider implements ChatProvider {
+
+        @Override
+        public String chatStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                String userText,
+                int maxTokens,
+                boolean jsonMode,
+                StreamCallback cb,
+                String reqId
+        ) throws ProviderException, IOException {
+            try {
+                return doChatStream(cfg, key, systemPrompt, userText, maxTokens, jsonMode, cb, reqId);
+            } catch (ProviderException pe) {
+                if (jsonMode && pe.status == 400 && isUnsupportedParamError(pe.rawBody)) {
+                    // 兼容降级：去掉 thinking 与 response_format 再重试一次（仅一次）
+                    return doChatStream(cfg, key, systemPrompt, userText, maxTokens, false, cb, reqId);
+                }
+                throw pe;
+            }
+        }
+
+        private static boolean isUnsupportedParamError(String rawBody) {
+            if (rawBody == null) return false;
+            String lower = rawBody.toLowerCase(Locale.US);
+            return lower.contains("unknown") || lower.contains("unsupported") || lower.contains("unrecognized");
+        }
+
+        private String doChatStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                String userText,
+                int maxTokens,
+                boolean withThinkingAndJson,
+                StreamCallback cb,
+                String reqId
+        ) throws ProviderException, IOException {
+            String endpoint = cfg.baseUrl.replaceAll("/+$", "");
+            if (!endpoint.endsWith("/chat/completions")) {
+                endpoint = endpoint + "/chat/completions";
+            }
+
+            HttpURLConnection conn = null;
+            StringBuilder replyBuf = new StringBuilder();
+            try {
+                conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(cfg.timeoutSec * 1000);
+                conn.setDoInput(true);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Accept", "text/event-stream");
+
+                JSONObject body = new JSONObject();
+                try {
+                    body.put("model", cfg.model);
+                    JSONArray msgs = new JSONArray();
+                    msgs.put(new JSONObject().put("role", "system").put("content", systemPrompt));
+                    msgs.put(new JSONObject().put("role", "user").put("content", userText));
+                    body.put("messages", msgs);
+                    body.put("stream", true);
+                    body.put("temperature", 0.2d);
+                    body.put("max_tokens", maxTokens);
+                    if (withThinkingAndJson) {
+                        body.put("thinking", new JSONObject().put("type", "disabled"));
+                        body.put("response_format", new JSONObject().put("type", "json_object"));
+                    }
+                } catch (JSONException ignored) {
+                }
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    String errBody = readStreamLimited(conn.getErrorStream(), 16384);
+                    FailureInfo fi = classifyHttpFailure(status, errBody);
+                    throw new ProviderException(status, fi.errKind, fi.message, errBody);
+                }
+
+                StringBuilder nonSseBuf = new StringBuilder();
+                boolean sawSsePrefix = false;
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty() || trimmed.startsWith(":")) continue;
+                        if (trimmed.startsWith("data:")) {
+                            sawSsePrefix = true;
+                            String data = trimmed.substring(5).trim();
+                            if ("[DONE]".equals(data)) break;
+                            if (data.isEmpty()) continue;
+                            JSONObject ev;
+                            try {
+                                ev = new JSONObject(data);
+                            } catch (JSONException je) {
+                                continue;
+                            }
+                            if (ev.has("error") && !ev.isNull("error")) {
+                                String errText = ev.opt("error").toString();
+                                FailureInfo fi = classifyHttpFailure(400, errText);
+                                throw new ProviderException(400, fi.errKind, fi.message, data);
+                            }
+                            JSONArray choices = ev.optJSONArray("choices");
+                            if (choices != null && choices.length() > 0) {
+                                JSONObject ch0 = choices.optJSONObject(0);
+                                if (ch0 != null) {
+                                    if ("content_filter".equals(ch0.optString("finish_reason", ""))) {
+                                        throw new ProviderException(400, "rejected",
+                                                "内容触发安全审核拒绝（finish_reason=content_filter）", data);
+                                    }
+                                    JSONObject deltaObj = ch0.optJSONObject("delta");
+                                    if (deltaObj != null && deltaObj.has("content") && !deltaObj.isNull("content")) {
+                                        String piece = deltaObj.optString("content", "");
+                                        if (!piece.isEmpty()) {
+                                            replyBuf.append(piece);
+                                            if (cb != null) cb.onChunk(reqId, piece);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (!sawSsePrefix) {
+                            nonSseBuf.append(trimmed).append('\n');
+                        }
+                    }
+                }
+
+                if (!sawSsePrefix && nonSseBuf.length() > 0) {
+                    String whole = nonSseBuf.toString().trim();
+                    try {
+                        JSONObject obj = new JSONObject(whole);
+                        if (obj.has("error") && !obj.isNull("error")) {
+                            FailureInfo fi = classifyHttpFailure(400, whole);
+                            throw new ProviderException(400, fi.errKind, fi.message, whole);
+                        }
+                        JSONArray choices = obj.optJSONArray("choices");
+                        if (choices != null && choices.length() > 0) {
+                            JSONObject ch0 = choices.optJSONObject(0);
+                            if (ch0 != null && "content_filter".equals(ch0.optString("finish_reason", ""))) {
+                                throw new ProviderException(400, "rejected",
+                                        "内容触发安全审核拒绝（content_filter）", whole);
+                            }
+                            JSONObject msg = ch0 != null ? ch0.optJSONObject("message") : null;
+                            String content = msg != null ? msg.optString("content", "") : "";
+                            if (!content.isEmpty()) {
+                                replyBuf.append(content);
+                                if (cb != null) cb.onChunk(reqId, content);
+                            }
+                        }
+                    } catch (ProviderException pe) {
+                        throw pe;
+                    } catch (Exception ignored) {
+                        replyBuf.append(whole);
+                    }
+                }
+                return replyBuf.toString();
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
                 }
             }
+        }
+
+        @Override
+        public List<ModelItem> listModels(AiCfg cfg, String key) throws ProviderException, IOException {
+            String endpoint = cfg.baseUrl.replaceAll("/+$", "");
+            if (!endpoint.endsWith("/models")) {
+                endpoint = endpoint + "/models";
+            }
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(MODELS_TIMEOUT_MS);
+                conn.setReadTimeout(MODELS_TIMEOUT_MS);
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    String errBody = readStreamLimited(conn.getErrorStream(), 8192);
+                    FailureInfo fi = classifyHttpFailure(status, errBody);
+                    throw new ProviderException(status, fi.errKind, fi.message, errBody);
+                }
+                String raw = readStreamLimited(conn.getInputStream(), 256 * 1024);
+                JSONObject obj = new JSONObject(raw);
+                JSONArray data = obj.optJSONArray("data");
+                List<ModelItem> out = new ArrayList<>();
+                if (data != null) {
+                    for (int i = 0; i < data.length(); i++) {
+                        JSONObject item = data.optJSONObject(i);
+                        if (item == null) continue;
+                        String id = item.optString("id", "").trim();
+                        if (!id.isEmpty()) out.add(new ModelItem(id, id));
+                    }
+                }
+                return out;
+            } catch (ProviderException pe) {
+                throw pe;
+            } catch (JSONException je) {
+                throw new ProviderException(200, "bad-format", "模型列表返回非 JSON", je.getMessage());
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    /** 3.2 Anthropic Claude 协议实现（POST /v1/messages + GET /v1/models 分页）。 */
+    private static final class AnthropicProvider implements ChatProvider {
+
+        private static String baseWithoutV1(String baseUrl) {
+            String u = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+            if (u.endsWith("/v1")) return u.substring(0, u.length() - 3);
+            return u;
+        }
+
+        @Override
+        public String chatStream(
+                AiCfg cfg,
+                String key,
+                String systemPrompt,
+                String userText,
+                int maxTokens,
+                boolean jsonMode,
+                StreamCallback cb,
+                String reqId
+        ) throws ProviderException, IOException {
+            String endpoint = baseWithoutV1(cfg.baseUrl) + "/v1/messages";
+            HttpURLConnection conn = null;
+            StringBuilder replyBuf = new StringBuilder();
+            try {
+                conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(cfg.timeoutSec * 1000);
+                conn.setDoInput(true);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Authorization", "Bearer " + key);
+                conn.setRequestProperty("anthropic-version", ANTHROPIC_VERSION);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Accept", "text/event-stream");
+
+                JSONObject body = new JSONObject();
+                try {
+                    body.put("model", cfg.model);
+                    body.put("max_tokens", maxTokens);
+                    if (systemPrompt != null && !systemPrompt.isEmpty()) {
+                        body.put("system", systemPrompt);
+                    }
+                    JSONArray msgs = new JSONArray();
+                    msgs.put(new JSONObject().put("role", "user").put("content", userText));
+                    body.put("messages", msgs);
+                    body.put("stream", true);
+                    body.put("temperature", 0.2d);
+                } catch (JSONException ignored) {
+                }
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    String errBody = readStreamLimited(conn.getErrorStream(), 16384);
+                    FailureInfo fi = classifyHttpFailure(status, errBody);
+                    throw new ProviderException(status, fi.errKind, fi.message, errBody);
+                }
+
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty() || trimmed.startsWith(":") || trimmed.startsWith("event:")) {
+                            continue;
+                        }
+                        if (!trimmed.startsWith("data:")) continue;
+                        String data = trimmed.substring(5).trim();
+                        if (data.isEmpty()) continue;
+                        JSONObject ev;
+                        try {
+                            ev = new JSONObject(data);
+                        } catch (JSONException je) {
+                            continue;
+                        }
+                        String type = ev.optString("type", "");
+                        if ("message_stop".equals(type)) {
+                            break;
+                        }
+                        if ("content_block_delta".equals(type)) {
+                            JSONObject delta = ev.optJSONObject("delta");
+                            if (delta != null && "text_delta".equals(delta.optString("type", ""))) {
+                                String piece = delta.optString("text", "");
+                                if (!piece.isEmpty()) {
+                                    replyBuf.append(piece);
+                                    if (cb != null) cb.onChunk(reqId, piece);
+                                }
+                            }
+                            continue;
+                        }
+                        if ("error".equals(type)) {
+                            JSONObject errObj = ev.optJSONObject("error");
+                            String errType = errObj != null ? errObj.optString("type", "") : "";
+                            String errMsg = errObj != null ? errObj.optString("message", data) : data;
+                            FailureInfo fi = classifyAnthropicStreamError(errType, errMsg);
+                            int errStatus = "no-key".equals(fi.errKind) ? 401
+                                    : ("rate-limit".equals(fi.errKind) ? 429
+                                    : ("rejected".equals(fi.errKind) || "insufficient".equals(fi.errKind) ? 400 : 500));
+                            throw new ProviderException(errStatus, fi.errKind, fi.message, data);
+                        }
+                        // message_start / content_block_start / content_block_stop / message_delta / ping -> 忽略继续读
+                    }
+                }
+                return replyBuf.toString();
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        private static FailureInfo classifyAnthropicStreamError(String errType, String errMsg) {
+            if ("overloaded_error".equals(errType) || "rate_limit_error".equals(errType)) {
+                return new FailureInfo("rate-limit", "Anthropic 限流或过载（" + errType + "），请稍后重试");
+            }
+            if ("authentication_error".equals(errType) || "permission_error".equals(errType)) {
+                return new FailureInfo("no-key", "Anthropic 鉴权或权限失败（" + errType + "），请检查 API Key");
+            }
+            if ("invalid_request_error".equals(errType)) {
+                String lower = errMsg == null ? "" : errMsg.toLowerCase(Locale.US);
+                if (lower.contains("credit") || lower.contains("balance") || lower.contains("billing") || lower.contains("quota")) {
+                    return new FailureInfo("insufficient", "Anthropic 余额或配额不足：" + errMsg);
+                }
+                return new FailureInfo("rejected", "Anthropic 请求被拒绝：" + errMsg);
+            }
+            return new FailureInfo("offline", "Anthropic 流式中断（" + errType + "）：" + errMsg);
+        }
+
+        @Override
+        public List<ModelItem> listModels(AiCfg cfg, String key) throws ProviderException, IOException {
+            List<ModelItem> out = new ArrayList<>();
+            String base = baseWithoutV1(cfg.baseUrl) + "/v1/models?limit=100";
+            String afterId = null;
+            for (int page = 0; page < 5 && out.size() < 200; page++) {
+                String endpoint = afterId == null
+                        ? base
+                        : base + "&after_id=" + URLEncoder.encode(afterId, "UTF-8");
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(endpoint).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(MODELS_TIMEOUT_MS);
+                    conn.setReadTimeout(MODELS_TIMEOUT_MS);
+                    conn.setRequestProperty("Authorization", "Bearer " + key);
+                    conn.setRequestProperty("anthropic-version", ANTHROPIC_VERSION);
+                    int status = conn.getResponseCode();
+                    if (status < 200 || status >= 300) {
+                        String errBody = readStreamLimited(conn.getErrorStream(), 8192);
+                        FailureInfo fi = classifyHttpFailure(status, errBody);
+                        throw new ProviderException(status, fi.errKind, fi.message, errBody);
+                    }
+                    String raw = readStreamLimited(conn.getInputStream(), 256 * 1024);
+                    JSONObject obj = new JSONObject(raw);
+                    JSONArray data = obj.optJSONArray("data");
+                    if (data != null) {
+                        for (int i = 0; i < data.length() && out.size() < 200; i++) {
+                            JSONObject item = data.optJSONObject(i);
+                            if (item == null) continue;
+                            String id = item.optString("id", "").trim();
+                            String disp = item.optString("display_name", "").trim();
+                            if (!id.isEmpty()) {
+                                String label = (!disp.isEmpty() && !disp.equals(id)) ? (disp + " (" + id + ")") : id;
+                                out.add(new ModelItem(id, label));
+                            }
+                        }
+                    }
+                    boolean hasMore = obj.optBoolean("has_more", false);
+                    String lastId = obj.optString("last_id", "").trim();
+                    if (!hasMore || lastId.isEmpty()) break;
+                    afterId = lastId;
+                } catch (ProviderException pe) {
+                    throw pe;
+                } catch (JSONException je) {
+                    throw new ProviderException(200, "bad-format", "Anthropic 模型列表返回非 JSON", je.getMessage());
+                } finally {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            return out;
         }
     }
 
@@ -503,12 +1136,8 @@ public final class WriterAiService {
 
         if (trimmed.startsWith("```")) {
             int firstNl = trimmed.indexOf('\n');
-            if (firstNl > 0) {
-                trimmed = trimmed.substring(firstNl + 1);
-            }
-            if (trimmed.endsWith("```")) {
-                trimmed = trimmed.substring(0, trimmed.length() - 3);
-            }
+            if (firstNl > 0) trimmed = trimmed.substring(firstNl + 1);
+            if (trimmed.endsWith("```")) trimmed = trimmed.substring(0, trimmed.length() - 3);
             trimmed = trimmed.trim();
         }
 
@@ -516,7 +1145,6 @@ public final class WriterAiService {
         try {
             root = new JSONObject(trimmed);
         } catch (Exception e) {
-            // 仅在首尾存在少量包裹字符且能解析为合法对象时提取最外层 {...}
             int l = trimmed.indexOf('{');
             int r = trimmed.lastIndexOf('}');
             if (l < 0 || r <= l) return null;
@@ -540,22 +1168,14 @@ public final class WriterAiService {
             int s = it.optInt("s", -1);
             if (p < 0 || s < 0) continue;
             String posKey = p + "-" + s;
-            if (validKeys != null && !validKeys.isEmpty() && !validKeys.contains(posKey)) {
-                continue;
-            }
-            if (seenPos.contains(posKey)) {
-                continue;
-            }
+            if (validKeys != null && !validKeys.isEmpty() && !validKeys.contains(posKey)) continue;
+            if (seenPos.contains(posKey)) continue;
             seenPos.add(posKey);
 
             String kind = it.optString("kind", "其他").trim();
-            if (!VALID_KINDS.contains(kind)) {
-                kind = "其他";
-            }
+            if (!VALID_KINDS.contains(kind)) kind = "其他";
             String quote = it.optString("quote", "").trim();
-            if (quote.length() > 16) {
-                quote = quote.substring(0, 16);
-            }
+            if (quote.length() > 16) quote = quote.substring(0, 16);
             String reason = it.optString("reason", "").trim();
             if (reason.isEmpty()) reason = kind;
             String suggest = it.optString("suggest", "").trim();
@@ -617,7 +1237,7 @@ public final class WriterAiService {
                 || lower.contains("authentication")
                 || lower.contains("unauthorized")
                 || raw.contains("鉴权")) {
-            return new FailureInfo("insufficient", "API Key 鉴权失败（HTTP " + httpStatus + "），请检查 AI 设置中的密钥");
+            return new FailureInfo("insufficient", "API Key 鉴权失败（HTTP " + httpStatus + "），请检查密钥与服务商区域");
         }
         if (httpStatus == 400) {
             return new FailureInfo("rejected", "接口拒绝当前请求参数（HTTP 400），请检查模型名或正文内容");
@@ -665,10 +1285,7 @@ public final class WriterAiService {
                 try (FileOutputStream fos = new FileOutputStream(ledgerFile, true)) {
                     fos.write(lineBytes);
                     fos.flush();
-                    try {
-                        fos.getFD().sync();
-                    } catch (IOException ignored) {
-                    }
+                    try { fos.getFD().sync(); } catch (IOException ignored) {}
                 }
             } catch (Exception e) {
                 AtomicFileOps.writeCrashLog(logRootDir, e);
@@ -677,12 +1294,20 @@ public final class WriterAiService {
         return row;
     }
 
-    private static JSONObject buildFailureResult(String errKind, String error, JSONObject usage) {
+    private static JSONObject buildFailureResult(
+            String errKind,
+            int status,
+            String error,
+            JSONObject usage,
+            boolean hasFailDetail
+    ) {
         JSONObject out = new JSONObject();
         try {
             out.put("ok", false);
             out.put("errKind", errKind);
+            out.put("status", status);
             out.put("error", error);
+            out.put("hasFailDetail", hasFailDetail);
             out.put("issues", new JSONArray());
             out.put("usage", usage == null ? new JSONObject() : usage);
         } catch (JSONException ignored) {
@@ -690,7 +1315,7 @@ public final class WriterAiService {
         return out;
     }
 
-    /** 读回最近 N 条成本记账记录（倒序，最新在前）。 */
+    /** 读回最近 N 条成本记账记录（倒序，最新在前；含今日/累计花费）。 */
     public JSONObject aiLedger(int limit) {
         int cap = Math.max(1, Math.min(200, limit));
         synchronized (aiLock) {
@@ -715,17 +1340,13 @@ public final class WriterAiService {
                             double c = row.optDouble("estCost", 0d);
                             totalCost += c;
                             long at = row.optLong("at", 0L);
-                            if (at > 0 && todayYmd.equals(AtomicFileOps.utcPlus8Ymd(at))) {
-                                todayCost += c;
-                            }
+                            if (at > 0 && todayYmd.equals(AtomicFileOps.utcPlus8Ymd(at))) todayCost += c;
                             parsed.add(row);
                         } catch (Exception ignored) {
                         }
                     }
                     int start = Math.max(0, parsed.size() - cap);
-                    for (int i = parsed.size() - 1; i >= start; i--) {
-                        items.put(parsed.get(i));
-                    }
+                    for (int i = parsed.size() - 1; i >= start; i--) items.put(parsed.get(i));
                 } catch (Exception e) {
                     AtomicFileOps.writeCrashLog(logRootDir, e);
                 }
@@ -905,9 +1526,7 @@ public final class WriterAiService {
                         JSONObject e = existing.optJSONObject(i);
                         if (e == null) continue;
                         String k = e.optInt("p", -1) + "-" + e.optInt("s", -1);
-                        if (keyIndex.add(k)) {
-                            merged.add(new JSONObject(e.toString()));
-                        }
+                        if (keyIndex.add(k)) merged.add(new JSONObject(e.toString()));
                     }
                 }
                 if (items != null) {
@@ -945,13 +1564,10 @@ public final class WriterAiService {
                 for (JSONObject m : merged) nextList.put(m);
                 chapters.put(chapterId, nextList);
 
-                // 更新 LRU 顺序，最多保留最近 20 章
                 List<String> nextOrder = new ArrayList<>();
                 for (int i = 0; i < order.length(); i++) {
                     String id = order.optString(i, "");
-                    if (!id.isEmpty() && !id.equals(chapterId)) {
-                        nextOrder.add(id);
-                    }
+                    if (!id.isEmpty() && !id.equals(chapterId)) nextOrder.add(id);
                 }
                 nextOrder.add(chapterId);
                 while (nextOrder.size() > MAX_SEEN_CHAPTERS) {

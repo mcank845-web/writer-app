@@ -529,6 +529,24 @@ public final class MainActivity extends Activity {
                 return;
             }
 
+            if ("aiListModels".equals(op) || "aiTestConn".equals(op)) {
+                aiNetExecutor.execute(() -> {
+                    try {
+                        JSONObject p = (jsonPayload == null || jsonPayload.isEmpty())
+                                ? new JSONObject()
+                                : new JSONObject(jsonPayload);
+                        JSONObject res = "aiListModels".equals(op)
+                                ? aiService.aiListModels(p)
+                                : aiService.aiTestConn(p);
+                        sendJsResult(reqId, true, res);
+                    } catch (Throwable t) {
+                        AtomicFileOps.writeCrashLog(new File(getFilesDir(), "writer_data"), t);
+                        sendJsResult(reqId, false, t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                    }
+                });
+                return;
+            }
+
             // 所有存储与文件 I/O 全部走单线程串行队列，避免并发覆盖冲突
             serialIo.execute(() -> {
                 try {
@@ -824,6 +842,10 @@ public final class MainActivity extends Activity {
                             sendJsResult(reqId, true, aiService.aiAddHistory(p));
                             break;
                         }
+                        case "aiGetLastFail": {
+                            sendJsResult(reqId, true, aiService.aiGetLastFail());
+                            break;
+                        }
                         case "readLogs": {
                             sendJsResult(reqId, true, readAppLogs());
                             break;
@@ -928,6 +950,14 @@ public final class MainActivity extends Activity {
                         filesArr.put(fo);
                     }
                 }
+            }
+            File lastFail = new File(new File(getFilesDir(), "ai"), "last-fail.json");
+            if (lastFail.exists() && lastFail.isFile()) {
+                String lfText = new String(AtomicFileOps.readAllBytes(lastFail), StandardCharsets.UTF_8);
+                JSONObject lfObj = new JSONObject();
+                lfObj.put("name", "ai/last-fail.json");
+                lfObj.put("content", lfText);
+                filesArr.put(lfObj);
             }
             out.put("ok", true);
             out.put("files", filesArr);
