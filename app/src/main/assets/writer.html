@@ -1473,6 +1473,9 @@
       if(_memFallback.aiHistory.length > 200) _memFallback.aiHistory.length = 200;
       return Promise.resolve({ ok:true, items:_memFallback.aiHistory.slice() });
     }
+    if(op==='imageStats'){
+      return Promise.resolve({ ok:true, count:0, totalBytes:0, singleMaxBytes:8*1024*1024, totalMaxBytes:128*1024*1024, remainBytes:128*1024*1024 });
+    }
     if(op==='readLogs'){
       return Promise.resolve({ ok:true, files:[] });
     }
@@ -2721,10 +2724,18 @@
       const r=await bridgeCall('pickImage',{});
       if(!r || !r.ok){
         if(r && r.cancel) return;
-        toast('选图失败：'+((r&&r.msg)||'未知错误'));
+        const em = (r && r.msg) || '未知错误';
+        if(r && (r.errKind==='image-too-large' || r.errKind==='image-quota-exceeded')){
+          showAlertDialog('插图容量已超限', em);
+        } else {
+          toast('选图失败：'+em);
+        }
         return;
       }
       addImageBlock(r);
+      if(typeof r.remainBytes==='number' && r.remainBytes < 16*1024*1024){
+        toast('插图剩余空间不足 16 MB（剩余 '+(r.remainBytes/(1024*1024)).toFixed(1)+' MB）');
+      }
     }catch(e){
       toast('选图失败：'+((e&&e.message)||'未知错误'));
     }finally{
@@ -4882,9 +4893,10 @@
   async function openSettingsPage(){
     if(!setBodyEl) return;
     show(vSet);
-    let aiCfg = null, led = null;
+    let aiCfg = null, led = null, imgSt = null;
     try{ aiCfg = await bridgeCall('aiGetCfg', {}); }catch(e){}
     try{ led = await bridgeCall('aiLedger', { limit: 15 }); }catch(e){}
+    try{ imgSt = await bridgeCall('imageStats', {}); }catch(e){}
     aiCfg = aiCfg || { hasKey:false, tail4:'', provider:'deepseek', protocol:'openai', baseUrl:'https://api.deepseek.com', model:'deepseek-flash', timeoutSec:90, maxIssues:20, multiRound:false, inPricePer1k:0.001, outPricePer1k:0.002 };
     let curProvider = aiCfg.provider || inferProviderByUrl(aiCfg.baseUrl);
     if(!AI_PROVIDERS[curProvider]) curProvider = 'custom';
@@ -4895,6 +4907,10 @@
     const monthCost = Number(led && led.monthCost || 0).toFixed(4);
     const totalCost = Number(led && led.totalCost || 0).toFixed(4);
     const autoBakOn = !(S.cfg && S.cfg.autoBackup === false);
+    const imgUsedMb = ((Number(imgSt && imgSt.totalBytes)||0)/(1024*1024)).toFixed(1);
+    const imgMaxMb = Math.round((Number(imgSt && imgSt.totalMaxBytes)||(128*1024*1024))/(1024*1024));
+    const imgOneMb = Math.round((Number(imgSt && imgSt.singleMaxBytes)||(8*1024*1024))/(1024*1024));
+    const imgCount = Number(imgSt && imgSt.count)||0;
     const wsText = X.wsConnected ? ('已连接' + (X.wsLabel ? '（' + X.wsLabel + '）' : '')) : '未连接';
 
     const provHtml = ['deepseek','openai','anthropic','bailian','custom'].map(function(k){
@@ -5007,6 +5023,7 @@
         '</div>'+
         '<div class="set-row"><label>日志</label><span style="flex:1;color:var(--sub)">查看运行与失败日志</span><button id="setViewLogs">查看日志</button></div>'+
         '<div class="set-row"><label>记忆回滚</label><span style="flex:1;color:var(--sub)">查看最近设定/伏笔/大类版本（不碰正文）</span><button id="setMemHistory" type="button">历史/回滚</button></div>'+
+        '<div class="set-row"><label>插图空间</label><span id="setImgQuotaState" style="flex:1;color:var(--sub)">已用 '+imgUsedMb+' / '+imgMaxMb+' MB（'+imgCount+' 张 · 单张上限 '+imgOneMb+' MB）</span><button id="setImgQuotaRefresh" type="button">刷新</button></div>'+
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">本地调试服务（仅开发者版）</div><div class="set-card" id="setDbgCard">'+
@@ -5019,7 +5036,7 @@
       '</div></div>'+
 
       '<div class="set-sec"><div class="set-sec-t">关于</div><div class="set-card">'+
-        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.18（20018）</span></div>'+
+        '<div class="set-row"><label>版本号</label><span id="setAboutVer" style="flex:1">v2.0.19（20019）</span></div>'+
         '<div class="set-row"><label>许可说明</label><span style="flex:1;color:var(--sub);font-size:12.5px">本地纯原生 WebView 架构（Android Framework + org.json），无第三方库</span></div>'+
       '</div></div>'+
       '<div id="devSecWrap" style="display:none"></div>';
@@ -5468,6 +5485,22 @@
     setBodyEl.querySelector('#setViewLogs').addEventListener('click', showLogsModal);
     const setMemHistBtn = setBodyEl.querySelector('#setMemHistory');
     if(setMemHistBtn) setMemHistBtn.addEventListener('click', openMemHistoryModal);
+    const setImgRefBtn = setBodyEl.querySelector('#setImgQuotaRefresh');
+    if(setImgRefBtn){
+      setImgRefBtn.addEventListener('click', async function(){
+        const stEl = setBodyEl.querySelector('#setImgQuotaState');
+        try{
+          const s = await bridgeCall('imageStats', {});
+          if(s && s.ok && stEl){
+            const uMb = ((Number(s.totalBytes)||0)/(1024*1024)).toFixed(1);
+            const mMb = Math.round((Number(s.totalMaxBytes)||(128*1024*1024))/(1024*1024));
+            const sMb = Math.round((Number(s.singleMaxBytes)||(8*1024*1024))/(1024*1024));
+            stEl.textContent = '已用 '+uMb+' / '+mMb+' MB（'+(s.count||0)+' 张 · 单张上限 '+sMb+' MB）';
+            toast('已刷新插图占用');
+          }
+        }catch(e){ toast('刷新插图统计失败'); }
+      });
+    }
   }
 
   function openAiSettings(){ openSettingsPage(); }
@@ -10058,7 +10091,7 @@
 
     const devApi = {
       version: function(){
-        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.18', versionCode:20018 };
+        return { app:'io.github.mcank845.writer.dev', versionName:'2.0.19', versionCode:20019 };
       },
       state: function(){
         const b = S.books.filter(function(x){ return x && x.id===S.bookId; })[0] || null;

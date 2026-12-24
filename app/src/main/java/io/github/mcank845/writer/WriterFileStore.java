@@ -36,8 +36,9 @@ public final class WriterFileStore {
     public static final long RECYCLE_TTL_MS = 30L * 24L * 3600L * 1000L;
     /** v1.4.0 P1-2：每章最多留 10 份保存快照。 */
     public static final int SNAPSHOT_KEEP = 10;
-    /** v1.4.0 P0-2：单张插图落盘上限 8 MB，超了先压缩再存。 */
+    /** v1.4.0 P0-2 / v2.0.19 B12：单张插图落盘上限 8 MB（8,388,608 B），整库插图总上限 128 MB（134,217,728 B）。 */
     public static final long IMAGE_MAX_BYTES = 8L * 1024L * 1024L;
+    public static final long IMAGE_TOTAL_MAX_BYTES = 128L * 1024L * 1024L;
     /** 插图只认这些扩展名（按实际编码挑一个，不改内容）。 */
     public static final String[] IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"};
 
@@ -2956,13 +2957,65 @@ public final class WriterFileStore {
         return null;
     }
 
+    private static String fmtMb(long bytes) {
+        return String.format(java.util.Locale.US, "%.2f MB", Math.max(0L, bytes) / (1024.0 * 1024.0));
+    }
+
+    private long[] measureImagesUsageLocked(File excludeFile) {
+        long count = 0L;
+        long total = 0L;
+        if (imagesDir != null && imagesDir.exists() && imagesDir.isDirectory()) {
+            File[] files = imagesDir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f == null || !f.isFile()) continue;
+                    String nm = f.getName();
+                    if (nm.endsWith(".tmp") || nm.endsWith(".bak")) continue;
+                    if (excludeFile != null && nm.equals(excludeFile.getName())) continue;
+                    count++;
+                    total += Math.max(0L, f.length());
+                }
+            }
+        }
+        return new long[]{count, total};
+    }
+
+    /** B12：统计当前插图库占用（张数、已用字节、单张上限 8 MB、总上限 128 MB、剩余可用）。 */
+    public synchronized JSONObject imageStats() {
+        JSONObject out = new JSONObject();
+        try {
+            long[] u = measureImagesUsageLocked(null);
+            long count = u[0];
+            long total = u[1];
+            out.put("ok", true);
+            out.put("count", count);
+            out.put("totalBytes", total);
+            out.put("singleMaxBytes", IMAGE_MAX_BYTES);
+            out.put("totalMaxBytes", IMAGE_TOTAL_MAX_BYTES);
+            out.put("remainBytes", Math.max(0L, IMAGE_TOTAL_MAX_BYTES - total));
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("msg", t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
+    }
+
     /**
-     * 落盘一张图：原子写 + 判长度，失败返回 ok=false（不抛异常，调用方必须判返回值）。
+     * 落盘一张图：容量护栏（单张 <= 8 MB，总量 <= 128 MB）+ 原子写 + 判长度，失败返回 ok=false。
      * ext 只接受 IMAGE_EXTS 里的值，其它一律按 .jpg 处理。
      */
     public synchronized JSONObject saveImage(String id, String ext, byte[] bytes) {
         JSONObject out = new JSONObject();
         try {
+            if (readonly) {
+                out.put("ok", false);
+                out.put("readonly", true);
+                out.put("msg", loadError != null ? loadError : "只读安全模式：禁止写入插图");
+                return out;
+            }
             if (!isSafeImageId(id)) {
                 out.put("ok", false);
                 out.put("msg", "图片 id 不合法");
@@ -2971,6 +3024,16 @@ public final class WriterFileStore {
             if (bytes == null || bytes.length == 0) {
                 out.put("ok", false);
                 out.put("msg", "图片内容为空");
+                return out;
+            }
+            if (bytes.length > IMAGE_MAX_BYTES) {
+                AtomicFileOps.writeWarnLog(rootDir, "IMAGE_TOO_LARGE",
+                        "id=" + id.trim() + " bytes=" + bytes.length + " max=" + IMAGE_MAX_BYTES);
+                out.put("ok", false);
+                out.put("errKind", "image-too-large");
+                out.put("bytes", bytes.length);
+                out.put("singleMaxBytes", IMAGE_MAX_BYTES);
+                out.put("msg", "单张插图超过 8 MB 上限（当前 " + fmtMb(bytes.length) + "），已拒绝写入");
                 return out;
             }
             String useExt = ".jpg";
@@ -2984,6 +3047,19 @@ public final class WriterFileStore {
             }
             AtomicFileOps.ensureDir(imagesDir);
             File target = new File(imagesDir, id.trim() + useExt);
+            long[] u = measureImagesUsageLocked(target);
+            long afterTotal = u[1] + bytes.length;
+            if (afterTotal > IMAGE_TOTAL_MAX_BYTES) {
+                AtomicFileOps.writeWarnLog(rootDir, "IMAGE_QUOTA_EXCEEDED",
+                        "used=" + u[1] + " incoming=" + bytes.length + " max=" + IMAGE_TOTAL_MAX_BYTES);
+                out.put("ok", false);
+                out.put("errKind", "image-quota-exceeded");
+                out.put("usedBytes", u[1]);
+                out.put("totalMaxBytes", IMAGE_TOTAL_MAX_BYTES);
+                out.put("remainBytes", Math.max(0L, IMAGE_TOTAL_MAX_BYTES - u[1]));
+                out.put("msg", "插图总容量超出 128 MB 上限（已用 " + fmtMb(u[1]) + "，本次 " + fmtMb(bytes.length) + "），请先清理旧插图后再试");
+                return out;
+            }
             AtomicFileOps.writeSyncedBytes(target, bytes);
             if (!target.isFile() || target.length() != bytes.length) {
                 out.put("ok", false);
@@ -2994,6 +3070,10 @@ public final class WriterFileStore {
             out.put("id", id.trim());
             out.put("ext", useExt);
             out.put("bytes", target.length());
+            out.put("usedBytes", u[1] + target.length());
+            out.put("totalMaxBytes", IMAGE_TOTAL_MAX_BYTES);
+            out.put("singleMaxBytes", IMAGE_MAX_BYTES);
+            out.put("remainBytes", Math.max(0L, IMAGE_TOTAL_MAX_BYTES - (u[1] + target.length())));
             return out;
         } catch (Throwable t) {
             try {

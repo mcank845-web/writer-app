@@ -684,6 +684,14 @@ public final class MainActivity extends Activity {
                 else if ("jpeg".equals(sub) || "jpg".equals(sub)) ext = ".jpg";
             }
 
+            JSONObject stBefore = store.imageStats();
+            if (stBefore.optBoolean("ok", true) && stBefore.optLong("remainBytes", WriterFileStore.IMAGE_TOTAL_MAX_BYTES) <= 0L) {
+                out.put("ok", false);
+                out.put("errKind", "image-quota-exceeded");
+                out.put("msg", "插图总容量已满 128 MB（共 " + stBefore.optLong("count", 0L) + " 张），请先清理旧插图后再插入");
+                return out;
+            }
+
             byte[] raw = readUriBytes(uri, (int) (WriterFileStore.IMAGE_MAX_BYTES * 4));
             int w = 0, h = 0;
             boolean compressed = false;
@@ -696,6 +704,12 @@ public final class MainActivity extends Activity {
                 h = dims[1];
                 ext = ".jpg";
                 compressed = true;
+                if (data == null || data.length > WriterFileStore.IMAGE_MAX_BYTES) {
+                    out.put("ok", false);
+                    out.put("errKind", "image-too-large");
+                    out.put("msg", "单张插图压缩后仍超过 8 MB 上限，无法插入");
+                    return out;
+                }
             } else {
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inJustDecodeBounds = true;
@@ -708,6 +722,7 @@ public final class MainActivity extends Activity {
             JSONObject saved = store.saveImage(id, ext, data);
             if (!saved.optBoolean("ok", false)) {
                 out.put("ok", false);
+                if (saved.has("errKind")) out.put("errKind", saved.optString("errKind", ""));
                 out.put("msg", saved.optString("msg", "图片写入失败"));
                 return out;
             }
@@ -717,6 +732,9 @@ public final class MainActivity extends Activity {
             out.put("w", w);
             out.put("h", h);
             out.put("bytes", saved.optLong("bytes", data.length));
+            out.put("usedBytes", saved.optLong("usedBytes", 0L));
+            out.put("totalMaxBytes", saved.optLong("totalMaxBytes", WriterFileStore.IMAGE_TOTAL_MAX_BYTES));
+            out.put("remainBytes", saved.optLong("remainBytes", 0L));
             out.put("compressed", compressed);
             return out;
         } catch (Throwable t) {
@@ -1239,6 +1257,10 @@ public final class MainActivity extends Activity {
                         case "deleteImage": {
                             // R5：删除结果一律判返回值，失败要把原因带回前端
                             sendJsResult(reqId, true, store.deleteImage(p.optString("id", "")));
+                            break;
+                        }
+                        case "imageStats": {
+                            sendJsResult(reqId, true, store.imageStats());
                             break;
                         }
                         case "exportImages": {
